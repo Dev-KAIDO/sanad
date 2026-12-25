@@ -18,6 +18,9 @@ import { PrismaService } from '../database/prisma.service.js';
 const SENSITIVE_KEY_PATTERN =
   /password|secret|token|authorization|cookie|apikey|api_key|credential|refresh/i;
 
+// Exact non-secret metadata keys that happen to contain "token" or "password" in their name.
+const SAFE_METADATA_KEYS = new Set(['tokenFamilyId', 'mustChangePassword']);
+
 const AUDIT_LOG_SELECT = {
   id: true,
   actorUserId: true,
@@ -50,7 +53,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(key)) {
+      if (!SAFE_METADATA_KEYS.has(key) && SENSITIVE_KEY_PATTERN.test(key)) {
         out[key] = '[REDACTED]';
       } else {
         out[key] = sanitizeValue(val, depth + 1);

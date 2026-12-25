@@ -213,6 +213,69 @@ describeIfDb('SANAD API Live PostgreSQL Integration Tests', () => {
     adminAccessToken = refreshed.body.accessToken;
   });
 
+  it('allows exactly one winner under 5 simultaneous refresh-token rotation attempts', async () => {
+    const loginRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
+      .expect(200);
+    const sharedCookie = extractRefreshCookie(loginRes.headers['set-cookie']);
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }).map(() =>
+        request(app.getHttpServer())
+          .post('/api/v1/auth/refresh')
+          .set('Origin', ALLOWED_ORIGIN)
+          .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+          .set('Cookie', sharedCookie),
+      ),
+    );
+
+    const winners = results.filter((r) => r.status === 200);
+    const losers = results.filter((r) => r.status === 401);
+    expect(winners.length).toBe(1);
+    expect(losers.length).toBe(4);
+
+    // Winner cookie must continue to rotate cleanly with zero leaked sibling sessions.
+    const winnerCookie = extractRefreshCookie(winners[0]!.headers['set-cookie']);
+    const rawWinnerToken = winnerCookie.slice(`${REFRESH_COOKIE_NAME}=`.length);
+    const { PasswordService } = await import('../src/modules/auth/password.service.js');
+    const winnerHash = new PasswordService().hashToken(rawWinnerToken);
+    const winnerRow = await prisma.userSession.findUniqueOrThrow({
+      where: { refreshTokenHash: winnerHash },
+      select: { tokenFamilyId: true, revokedReason: true },
+    });
+
+    const activeInFamily = await prisma.userSession.count({
+      where: { tokenFamilyId: winnerRow.tokenFamilyId, revokedAt: null },
+    });
+    const totalInFamily = await prisma.userSession.count({
+      where: { tokenFamilyId: winnerRow.tokenFamilyId },
+    });
+    // Only the initial login session (revoked) + the single winning rotated session; zero leaked loser inserts.
+    expect(totalInFamily).toBe(2);
+
+    if (activeInFamily === 0) {
+      // A trailing racing request saw the already-rotated token and triggered reuse detection.
+      expect(winnerRow.revokedReason).toBe('reuse_detected');
+      const reuseAudit = await prisma.auditLog.count({
+        where: {
+          action: 'auth.refresh_token_reuse_detected',
+          metadata: { path: ['tokenFamilyId'], equals: winnerRow.tokenFamilyId },
+        },
+      });
+      expect(reuseAudit).toBeGreaterThanOrEqual(1);
+    } else {
+      // All 4 racing losers hit the transactional updateMany guard and rolled back cleanly.
+      expect(activeInFamily).toBe(1);
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/logout')
+        .set('Origin', ALLOWED_ORIGIN)
+        .set(CSRF_HEADER_NAME, CSRF_HEADER_VALUE)
+        .set('Cookie', winnerCookie)
+        .expect(204);
+    }
+  });
+
   it('locks account atomically under 8 simultaneous failed login attempts', async () => {
     const rolesRes = await request(app.getHttpServer())
       .get('/api/v1/roles')
