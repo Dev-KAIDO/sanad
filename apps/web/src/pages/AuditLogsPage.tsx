@@ -106,7 +106,7 @@ export function AuditLogsPage() {
         <Input
           type="search"
           aria-label="تصفية ببادئة اسم الحدث"
-          placeholder="بادئة الحدث (مثل: auth.login)…"
+          placeholder="تصفية حسب بادئة الحدث…"
           value={actionFilter}
           onChange={(e) => handleFilterChange(e.target.value)}
           className="ps-9"

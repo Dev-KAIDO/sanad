@@ -45,7 +45,7 @@ export class CsrfOriginGuard implements CanActivate {
     const originHeader = readSingleHeader(request, 'origin');
     const refererHeader = readSingleHeader(request, 'referer');
 
-    let sourceOrigin: string | null = null;
+    let sourceOrigin: string | null;
     if (originHeader !== undefined) {
       if (originHeader.trim().toLowerCase() === 'null') {
         this.logger.warn('Blocked cookie-auth request with Origin: null');
