@@ -1,6 +1,6 @@
-import type { AuditLogDto, PaginatedResponse } from '@sanad/shared';
+import type { AuditLogDto, CursorPaginatedResponse } from '@sanad/shared';
 import { useQuery } from '@tanstack/react-query';
-import { Eye, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Search } from 'lucide-react';
 import { useState } from 'react';
 import {
   Alert,
@@ -10,24 +10,31 @@ import {
   DataTable,
   Dialog,
   Input,
-  Pagination,
   type ColumnDef,
 } from '../components/ui';
 import { ApiError, apiRequest } from '../lib/api-client';
-import { formatDateTimeAr } from '../lib/format';
+import { formatDateTimeAr, formatNumberAr } from '../lib/format';
 
 export function AuditLogsPage() {
-  const [page, setPage] = useState(1);
+  const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined]);
   const [actionFilter, setActionFilter] = useState('');
   const [selectedLog, setSelectedLog] = useState<AuditLogDto | null>(null);
 
-  const params = new URLSearchParams({ page: String(page), limit: '15' });
+  const currentCursor = cursorStack[cursorStack.length - 1];
+  const params = new URLSearchParams({ limit: '15' });
+  if (currentCursor) params.set('cursor', currentCursor);
   if (actionFilter.trim()) params.set('action', actionFilter.trim());
 
   const query = useQuery({
-    queryKey: ['audit-logs', page, actionFilter],
-    queryFn: () => apiRequest<PaginatedResponse<AuditLogDto>>(`/audit-logs?${params.toString()}`),
+    queryKey: ['audit-logs', 'cursor', currentCursor ?? 'first', actionFilter],
+    queryFn: () =>
+      apiRequest<CursorPaginatedResponse<AuditLogDto>>(`/audit-logs/cursor?${params.toString()}`),
   });
+
+  const handleFilterChange = (value: string) => {
+    setActionFilter(value);
+    setCursorStack([undefined]);
+  };
 
   const columns: ColumnDef<AuditLogDto>[] = [
     {
@@ -77,12 +84,17 @@ export function AuditLogsPage() {
     },
   ];
 
+  const pageNumber = cursorStack.length;
+  const canGoPrev = cursorStack.length > 1;
+  const canGoNext = Boolean(query.data?.meta.hasMore && query.data.meta.nextCursor);
+
   return (
     <div className="space-y-5">
       <header className="space-y-1">
         <h1 className="text-2xl font-semibold text-ink">سجل التدقيق</h1>
         <p className="text-sm text-ink-secondary">
-          سجل غير قابل للتعديل أو الحذف يرصد أحداث المصادقة والإدارة بعد تنقية أي بيانات حساسة.
+          سجل محمي على مستوى قاعدة البيانات ضد التعديل أو الحذف مع ترقيم بالمؤشر (Keyset Cursor) دون
+          استعلامات عدّ ثقيلة.
         </p>
       </header>
 
@@ -93,13 +105,10 @@ export function AuditLogsPage() {
         />
         <Input
           type="search"
-          aria-label="تصفية حسب اسم الحدث"
-          placeholder="تصفية حسب الحدث (مثل: auth.login)…"
+          aria-label="تصفية ببادئة اسم الحدث"
+          placeholder="بادئة الحدث (مثل: auth.login)…"
           value={actionFilter}
-          onChange={(e) => {
-            setActionFilter(e.target.value);
-            setPage(1);
-          }}
+          onChange={(e) => handleFilterChange(e.target.value)}
           className="ps-9"
         />
       </div>
@@ -119,13 +128,44 @@ export function AuditLogsPage() {
       />
 
       {query.data && (
-        <Pagination
-          page={query.data.meta.page}
-          totalPages={query.data.meta.totalPages}
-          total={query.data.meta.total}
-          limit={query.data.meta.limit}
-          onPageChange={setPage}
-        />
+        <nav
+          aria-label="التنقل بين صفحات سجل التدقيق"
+          className="flex flex-wrap items-center justify-between gap-3 pt-3 text-xs text-ink-secondary"
+        >
+          <p className="tabular-nums">
+            الصفحة <strong className="font-semibold text-ink">{formatNumberAr(pageNumber)}</strong>{' '}
+            · عرض{' '}
+            <strong className="font-semibold text-ink">
+              {formatNumberAr(query.data.data.length)}
+            </strong>{' '}
+            سجل (ترقيم بالمؤشر)
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!canGoPrev}
+              onClick={() => setCursorStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))}
+              aria-label="الصفحة السابقة"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              الأحدث
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!canGoNext}
+              onClick={() => {
+                const next = query.data?.meta.nextCursor;
+                if (next) setCursorStack((prev) => [...prev, next]);
+              }}
+              aria-label="الصفحة التالية"
+            >
+              الأقدم
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </nav>
       )}
 
       <Dialog

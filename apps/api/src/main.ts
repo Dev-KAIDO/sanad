@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { API_PREFIX, REQUEST_ID_HEADER } from '@sanad/shared';
+import { API_PREFIX, CSRF_HEADER_NAME, REQUEST_ID_HEADER } from '@sanad/shared';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
@@ -37,7 +37,13 @@ async function bootstrap(): Promise<void> {
     origin: env.corsOriginsList,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', REQUEST_ID_HEADER, 'Idempotency-Key'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      REQUEST_ID_HEADER,
+      CSRF_HEADER_NAME,
+      'Idempotency-Key',
+    ],
     exposedHeaders: [REQUEST_ID_HEADER],
   });
 

@@ -1,12 +1,27 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
+  AdminResetPasswordSchema,
   CreateUserSchema,
+  ListUsersCursorQuerySchema,
   ListUsersQuerySchema,
   PERMISSIONS,
   UpdateUserSchema,
   UuidSchema,
+  type AdminResetPasswordInput,
   type CreateUserInput,
+  type CursorPaginatedResponse,
+  type ListUsersCursorQuery,
   type ListUsersQuery,
   type PaginatedResponse,
   type UpdateUserInput,
@@ -31,11 +46,22 @@ export class UsersController {
 
   @Get()
   @RequirePermissions(PERMISSIONS.USERS_READ)
-  @ApiOperation({ summary: 'List users with server-side pagination and filters' })
+  @ApiOperation({ summary: 'List users with bounded offset pagination (suitable for admin UI)' })
   list(
     @Query(new ZodValidationPipe(ListUsersQuerySchema)) query: ListUsersQuery,
   ): Promise<PaginatedResponse<UserSummaryDto>> {
     return this.usersService.list(query);
+  }
+
+  @Get('cursor')
+  @RequirePermissions(PERMISSIONS.USERS_READ)
+  @ApiOperation({
+    summary: 'List users using keyset (cursor) pagination with zero COUNT(*) overhead',
+  })
+  listCursor(
+    @Query(new ZodValidationPipe(ListUsersCursorQuerySchema)) query: ListUsersCursorQuery,
+  ): Promise<CursorPaginatedResponse<UserSummaryDto>> {
+    return this.usersService.listCursor(query);
   }
 
   @Get(':id')
@@ -58,7 +84,9 @@ export class UsersController {
 
   @Patch(':id')
   @RequirePermissions(PERMISSIONS.USERS_UPDATE)
-  @ApiOperation({ summary: 'Update user profile, activation status, or role assignments' })
+  @ApiOperation({
+    summary: 'Update user profile, status, or roles (revokes sessions on deactivation/role change)',
+  })
   update(
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Body(new ZodValidationPipe(UpdateUserSchema)) body: UpdateUserInput,
@@ -66,5 +94,20 @@ export class UsersController {
     @ReqContext() ctx: RequestContext,
   ): Promise<UserSummaryDto> {
     return this.usersService.update(id, body, actor, ctx);
+  }
+
+  @Post(':id/reset-password')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PERMISSIONS.USERS_UPDATE)
+  @ApiOperation({
+    summary: 'Reset user password and immediately revoke all active access/refresh sessions',
+  })
+  resetPassword(
+    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
+    @Body(new ZodValidationPipe(AdminResetPasswordSchema)) body: AdminResetPasswordInput,
+    @CurrentUser() actor: AuthenticatedUser,
+    @ReqContext() ctx: RequestContext,
+  ): Promise<void> {
+    return this.usersService.resetPassword(id, body, actor, ctx);
   }
 }

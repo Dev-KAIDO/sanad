@@ -182,7 +182,11 @@ erDiagram
 - **Composite indexes follow Equality → Range/Sort (`ESR`) rule:** e.g., `(actor_user_id, created_at DESC)` and `(entity_type, entity_id, created_at DESC)`.
 - **No `SELECT *` on hot paths:** Use explicit Prisma `select` projections to minimize payload size and I/O, especially when excluding sensitive columns (`passwordHash`, `refreshTokenHash`).
 - **Avoid N+1 queries:** Fetch related records via batched `include` / `in:` lookups or SQL joins — never query inside a loop.
-- **No unbounded queries:** Never load an entire beneficiary dataset into application memory. Enforce capped `limit` (`<= 100`) and use **keyset (cursor) pagination** on `(created_at, id)` or `(id)` for tables exceeding ~100k rows.
+- **No unbounded queries:** Never load an entire beneficiary dataset into application memory. Enforce capped `limit` (`<= 100`) and use **keyset (cursor) pagination** on `(created_at DESC, id DESC)` for large tables.
+- **Phase 1 Endpoint Strategy:**
+  - `GET /api/v1/audit-logs/cursor` (used by `AuditLogsPage.tsx`) — keyset cursor on `idx_audit_logs_created_id_desc` with zero `COUNT(*)`; `action` filter uses lowercase prefix matching accelerated by `varchar_pattern_ops`.
+  - `GET /api/v1/users/cursor` — keyset cursor on `idx_users_created_id_desc` for large staff/merchant directories.
+  - `GET /api/v1/audit-logs` and `GET /api/v1/users` — retained bounded offset pagination (`limit <= 100`) for small admin views requiring total page counts.
 - **Verify with `EXPLAIN (ANALYZE, BUFFERS)`** on seeded representative datasets before claiming query performance.
 
 ---

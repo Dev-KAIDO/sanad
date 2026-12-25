@@ -25,6 +25,10 @@
     "db:migrate": "npm run db:migrate --workspace @sanad/api",
     "db:seed": "npm run db:seed --workspace @sanad/api"
   },
+  "overrides": {
+    "effect": "3.22.6",
+    "mysql2": "3.27.0"
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "eslint": "10.17.0",

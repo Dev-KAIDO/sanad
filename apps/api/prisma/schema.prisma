@@ -45,6 +45,8 @@ model User {
   mustChangePassword Boolean     @default(true) @map("must_change_password")
   failedLoginCount   Int         @default(0) @map("failed_login_count")
   lockedUntil        DateTime?   @map("locked_until") @db.Timestamptz(6)
+  sessionVersion     Int         @default(1) @map("session_version")
+  passwordChangedAt  DateTime?   @map("password_changed_at") @db.Timestamptz(6)
   lastLoginAt        DateTime?   @map("last_login_at") @db.Timestamptz(6)
   createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -56,7 +58,7 @@ model User {
   auditLogs     AuditLog[]    @relation("AuditActor")
 
   @@index([accountType, isActive], map: "idx_users_account_type_active")
-  @@index([createdAt(sort: Desc)], map: "idx_users_created_at_desc")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_id_desc")
   @@index([deletedAt], map: "idx_users_deleted_at")
   @@map("users")
 }
@@ -160,9 +162,9 @@ model AuditLog {
 
   actor User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
 
-  @@index([createdAt(sort: Desc)], map: "idx_audit_logs_created_at_desc")
-  @@index([actorUserId, createdAt(sort: Desc)], map: "idx_audit_logs_actor_created_desc")
-  @@index([entityType, entityId, createdAt(sort: Desc)], map: "idx_audit_logs_entity_created_desc")
-  @@index([action, createdAt(sort: Desc)], map: "idx_audit_logs_action_created_desc")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_created_id_desc")
+  @@index([actorUserId, createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_actor_created_id_desc")
+  @@index([entityType, entityId, createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_entity_created_id_desc")
+  @@index([action, createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_action_created_id_desc")
   @@map("audit_logs")
 }

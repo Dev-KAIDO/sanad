@@ -214,6 +214,24 @@ export class RolesService {
         });
       }
 
+      const affectedUsers = await tx.userRole.findMany({
+        where: { roleId },
+        select: { userId: true },
+      });
+      const affectedUserIds = affectedUsers.map((u) => u.userId);
+      const now = new Date();
+
+      if (affectedUserIds.length > 0) {
+        await tx.user.updateMany({
+          where: { id: { in: affectedUserIds } },
+          data: { sessionVersion: { increment: 1 } },
+        });
+        await tx.userSession.updateMany({
+          where: { userId: { in: affectedUserIds }, revokedAt: null },
+          data: { revokedAt: now, revokedReason: 'role_permissions_changed' },
+        });
+      }
+
       const nextRole = await tx.role.findUniqueOrThrow({
         where: { id: roleId },
         select: {
@@ -239,7 +257,11 @@ export class RolesService {
           requestId: ctx.requestId,
           ipAddress: ctx.ipAddress,
           userAgent: ctx.userAgent,
-          metadata: { roleCode: role.code, permissions: uniqueCodes.sort() },
+          metadata: {
+            roleCode: role.code,
+            permissions: uniqueCodes.sort(),
+            revokedUsersCount: affectedUserIds.length,
+          },
         },
         tx,
       );
