@@ -9,6 +9,12 @@ Arabic RTL-first mobile application foundation for field staff and scoped mercha
 - `lib/features/foundation/` — Phase 1 foundation status screen.
 - Planned Phase 2+ directories: `lib/core/storage/` (Android Keystore / iOS Keychain), `lib/core/network/` (versioned REST client + refresh flow), `lib/features/offline_sync/` (encrypted local queue + idempotency keys), `lib/features/auth/`, `lib/features/registration/`, `lib/features/merchant_portal/`.
 
+## Supported SDK & Upgrade Note
+
+- **Pinned SDK:** Flutter `3.47.8` / Dart `3.13.7` (matches `.github/workflows/ci.yml` and `AGENTS.md`).
+- **Analyzer Policy:** `analysis_options.yaml` keeps `package:flutter_lints/flutter.yaml` unmodified without suppressing `deprecated_member_use`.
+- **Flutter `3.50+` Migration Note:** Flutter `3.50` deprecates `package:flutter/material.dart` in favor of `package:material_ui/material_ui.dart` (deprecated after `v3.47.0-0.0.pre`). Migrate imports only as part of a deliberate synchronized local + CI SDK upgrade.
+
 ## Commands
 
 ```bash

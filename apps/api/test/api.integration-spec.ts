@@ -18,8 +18,8 @@ const testDbUrl = process.env['TEST_DATABASE_URL'];
 const describeIfDb = testDbUrl ? describe : describe.skip;
 
 const ALLOWED_ORIGIN = 'http://localhost:5173';
-const ADMIN_EMAIL = process.env['BOOTSTRAP_ADMIN_EMAIL'] ?? 'admin@sanad.local';
-const ADMIN_PASSWORD = process.env['BOOTSTRAP_ADMIN_PASSWORD'] ?? 'SanadGateAdmin#2026!';
+const ADMIN_EMAIL = process.env['BOOTSTRAP_ADMIN_EMAIL'];
+const ADMIN_PASSWORD = process.env['BOOTSTRAP_ADMIN_PASSWORD'];
 
 function extractRefreshCookie(setCookieHeader: string[] | string | undefined): string {
   const cookies = Array.isArray(setCookieHeader)
@@ -41,6 +41,12 @@ describeIfDb('SANAD API Live PostgreSQL Integration Tests', () => {
   let adminRefreshCookie: string;
 
   beforeAll(async () => {
+    if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
+      throw new Error(
+        'BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD must be set for integration tests.',
+      );
+    }
+
     process.env['DATABASE_URL'] = testDbUrl;
     process.env['NODE_ENV'] = 'test';
     process.env['LOG_LEVEL'] = 'silent';
@@ -220,6 +226,12 @@ describeIfDb('SANAD API Live PostgreSQL Integration Tests', () => {
       .expect(200);
     const sharedCookie = extractRefreshCookie(loginRes.headers['set-cookie']);
 
+    // Note on fail-closed reuse detection:
+    // If all 4 losers read the row before the winner commits, the transactional updateMany guard
+    // rolls back their inserts and leaves activeInFamily === 1 (winner stays valid).
+    // If any trailing racing request reads the row AFTER commit, it is indistinguishable from a
+    // stolen-token replay and intentionally revokes the entire winning family (activeInFamily === 0)
+    // while recording auth.refresh_token_reuse_detected with tokenFamilyId in audit_logs.
     const results = await Promise.all(
       Array.from({ length: 5 }).map(() =>
         request(app.getHttpServer())
