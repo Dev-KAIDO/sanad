@@ -117,8 +117,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="border-t border-border p-3">
         <div className="rounded-md border border-border bg-surface-subtle/60 p-3">
           <p className="truncate text-sm font-medium text-ink">{user?.fullName}</p>
-          <p dir="ltr" className="truncate text-start text-xs text-ink-muted">
-            {user?.email}
+          <p className="truncate text-start text-xs text-ink-muted">
+            <span dir="ltr" className="inline-block">
+              {user?.email}
+            </span>
           </p>
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <Badge tone="neutral">{user?.roles[0]?.nameAr ?? 'حساب'}</Badge>
@@ -184,7 +186,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
             <span className="text-sm font-medium text-ink-secondary">
-              منصة سند لإدارة العمل الإنساني
+              <span className="hidden sm:inline">منصة سند لإدارة العمل الإنساني</span>
+              <span className="font-semibold text-ink sm:hidden">سند</span>
             </span>
           </div>
 

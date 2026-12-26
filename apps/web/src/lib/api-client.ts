@@ -1,4 +1,10 @@
-import { API_PREFIX, type AuthSessionResponse, type ProblemDetails } from '@sanad/shared';
+import {
+  API_PREFIX,
+  CSRF_HEADER_NAME,
+  CSRF_HEADER_VALUE,
+  type AuthSessionResponse,
+  type ProblemDetails,
+} from '@sanad/shared';
 
 const BASE_URL =
   (import.meta.env['VITE_API_BASE_URL'] as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -50,7 +56,10 @@ export async function refreshSessionRequest(): Promise<AuthSessionResponse | nul
       const response = await fetch(`${BASE_URL}${API_PREFIX}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+        },
       });
       if (!response.ok) {
         setAccessToken(null);
@@ -77,6 +86,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
+    if (path === '/auth/refresh' || path === '/auth/logout') {
+      headers[CSRF_HEADER_NAME] = CSRF_HEADER_VALUE;
+    }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }

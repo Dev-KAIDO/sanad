@@ -25,7 +25,9 @@ SANAD handles sensitive humanitarian data: vulnerable individuals, family relati
 | Rotation & reuse detection | Every `/auth/refresh` rotates the session atomically within a transaction, linking `replaced_by_session_id`. Presenting a revoked/rotated token immediately **revokes the entire `token_family_id`** and logs an audit event (`auth.refresh_token_reuse_detected`). |
 | Brute-force protection | Rate limiting via `@nestjs/throttler` (tighter limits on `/auth/login` and `/auth/refresh`) + per-account failed-login counter & temporary lockout (`MAX_FAILED_LOGINS = 5`, lockout `15m`). Generic failure message prevents email enumeration. |
 | Constant-time UX | Unknown-email login attempts run a dummy Argon2id verification or normalized timing flow to reduce timing-based account enumeration. |
-| CSRF protection | Refresh endpoint reads an `HttpOnly` cookie with `SameSite=Lax` (or `Strict` same-origin) AND enforces strict Origin/CORS allowlist matching `WEB_ORIGIN` + custom header/double-check semantics for state-changing auth routes. |
+| CSRF protection | Cookie-authenticated endpoints (`POST /auth/refresh`, `POST /auth/logout`) are protected by **`CsrfOriginGuard`**: rejects `Sec-Fetch-Site: cross-site`, enforces strict `Origin` (or `Referer` origin fallback) matching `CORS_ORIGINS`, rejects `Origin: null` and requests missing both `Origin` & `Referer`, **and** requires custom non-simple header `x-sanad-csrf: 1` (not relying on CORS alone). Refresh cookie uses `HttpOnly; SameSite=Lax; Path=/api/v1/auth` (`Secure` mandatory in production). |
+| Session revocation | `users.session_version` (embedded as `sv` claim in access JWT) plus `user_sessions.revoked_at`. Account deactivation, role changes, role permission edits, self password change (`POST /auth/change-password`), and admin password reset (`POST /users/:id/reset-password`) all atomically increment `session_version` **and** revoke all active refresh sessions so both existing access JWTs and refresh cookies fail immediately with `401`. |
+| Concurrent login lockout | Atomic row-level parameterized SQL `UPDATE ... RETURNING` in `AuthService` eliminates read-modify-write lost updates under simultaneous failed login attempts. Successful login performs a conditional atomic update checking `is_active`, `deleted_at IS NULL`, and expired/null `locked_until`. |
 | Mobile tokens (Phase 2+) | Flutter will store tokens exclusively in platform secure storage (Android Keystore / iOS Keychain) — never `SharedPreferences` plaintext. |
 
 ---
@@ -68,6 +70,12 @@ Every security-sensitive and administrative operation writes an immutable record
 - System: `organization.updated`.
 
 Metadata is sanitized through an explicit denylist (`password`, `passwordHash`, `token`, `refreshToken`, `secret`, `authorization`, `cookie`, `apiKey`) before persistence.
+
+### Audit Log Database-Level Immutability & Threat Model
+- **Migration trigger layer (`20261225010000_phase1_gate_hardening`):** PL/pgSQL trigger `prevent_audit_log_mutation()` rejects `UPDATE`, `DELETE` (`FOR EACH ROW`), and `TRUNCATE` (`FOR EACH STATEMENT`) with SQLSTATE `42501`.
+- **Least-privilege role layer (`infrastructure/docker/postgres/02-audit-least-privilege.sql`):** Revokes `UPDATE`, `DELETE`, and `TRUNCATE` on `audit_logs` from the non-owner runtime API role (`sanad_runtime`), granting only `SELECT` and `INSERT`.
+- **Documented Limitation:** This is **not** cryptographically tamper-proof WORM storage against a compromised PostgreSQL superuser or table owner (who could drop triggers or alter grants). For regulated production deployments, run the API strictly as `sanad_runtime` (never table owner) and ship audit events continuously to an external immutable log sink.
+- **Note on hard-deleting users:** Because the `UPDATE` trigger blocks `ON DELETE SET NULL` cascading onto `audit_logs.actor_user_id`, users referenced by audit logs must be soft-deleted (`deleted_at`) rather than hard-deleted.
 
 ---
 

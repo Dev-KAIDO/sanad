@@ -2,6 +2,8 @@ export const API_VERSION = 'v1';
 export const API_PREFIX = `/api/${API_VERSION}`;
 
 export const REQUEST_ID_HEADER = 'x-request-id';
+export const CSRF_HEADER_NAME = 'x-sanad-csrf';
+export const CSRF_HEADER_VALUE = '1';
 export const REFRESH_COOKIE_NAME = 'sanad_refresh_token';
 
 export const PAGINATION_DEFAULT_LIMIT = 20;

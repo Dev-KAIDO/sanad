@@ -46,7 +46,7 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('انتهت صلاحية الجلسة أو الرمز غير صالح.');
     }
 
-    if (payload.typ !== 'access' || !payload.sub) {
+    if (payload.typ !== 'access' || !payload.sub || typeof payload.sv !== 'number') {
       throw new UnauthorizedException('نوع رمز المصادقة غير صالح.');
     }
 
@@ -58,6 +58,7 @@ export class JwtAuthGuard implements CanActivate {
         fullName: true,
         accountType: true,
         isActive: true,
+        sessionVersion: true,
         deletedAt: true,
         userRoles: {
           select: {
@@ -80,6 +81,10 @@ export class JwtAuthGuard implements CanActivate {
 
     if (!user || !user.isActive || user.deletedAt !== null) {
       throw new UnauthorizedException('الحساب غير نشط أو غير موجود.');
+    }
+
+    if (payload.sv !== user.sessionVersion) {
+      throw new UnauthorizedException('تم إبطال الجلسة، يُرجى تسجيل الدخول مجددًا.');
     }
 
     const roles = user.userRoles.map((ur) => ur.role.code);

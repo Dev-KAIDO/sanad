@@ -22,6 +22,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run test
       - run: npm run build
+      - run: npm audit
 
   api-integration:
     name: API Integration Tests (PostgreSQL 18)
@@ -36,13 +37,17 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U sanad_test -d sanad_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://sanad_test:sanad_test_ci_password@127.0.0.1:5432/sanad_test?schema=public
-      TEST_DATABASE_URL: postgresql://sanad_test:sanad_test_ci_password@127.0.0.1:5432/sanad_test?schema=public
+      # Disposable CI-only PostgreSQL container credentials (never used in production).
+      OWNER_DATABASE_URL: postgresql://sanad_test:sanad_test_ci_password@127.0.0.1:5432/sanad_test?schema=public
+      TEST_DATABASE_URL: postgresql://sanad_runtime:sanad_runtime_ci_password@127.0.0.1:5432/sanad_test?schema=public
+      BOOTSTRAP_ADMIN_EMAIL: admin@sanad.local
+      BOOTSTRAP_ADMIN_PASSWORD: CiOnlyTestPassword#2026!
+      BOOTSTRAP_ADMIN_NAME: CI Test Admin
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,8 +57,22 @@ jobs:
       - run: npm ci
       - run: npm run db:generate
       - run: npm run build --workspace @sanad/shared
-      - run: npm run db:migrate
-      - run: npm run test:integration
+      - name: Apply migrations and seed foundation data (owner role)
+        env:
+          DATABASE_URL: ${{ env.OWNER_DATABASE_URL }}
+        run: |
+          npm run db:migrate
+          npm run db:seed
+          npm run db:seed
+      - name: Provision least-privilege sanad_runtime role and verify owner audit trigger
+        env:
+          DATABASE_URL: ${{ env.OWNER_DATABASE_URL }}
+          SANAD_RUNTIME_PASSWORD: sanad_runtime_ci_password
+        run: node scripts/ci-verify-pg-audit.mjs
+      - name: Run API integration tests (least-privilege sanad_runtime role)
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: npm run test:integration
 
   mobile:
     name: Flutter Analyze & Test
@@ -65,7 +84,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          # Pin matches the repository's supported SDK (AGENTS.md: Flutter 3.47.8 / Dart 3.13.7).
+          # Flutter 3.50+ deprecates package:flutter/material.dart in favor of package:material_ui/material_ui.dart;
+          # upgrade both local and CI SDKs together in a dedicated task.
           channel: stable
+          flutter-version: '3.47.8'
+      - run: flutter --version
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test

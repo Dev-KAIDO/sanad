@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ACCOUNT_TYPES, SUPPORTED_LOCALES } from '../constants.js';
-import { OffsetPaginationQuerySchema, UuidSchema } from './common.js';
+import { CursorPaginationQuerySchema, OffsetPaginationQuerySchema, UuidSchema } from './common.js';
 
 export const LoginSchema = z.strictObject({
   email: z.email('البريد الإلكتروني غير صالح').trim().toLowerCase().max(254),
@@ -37,6 +37,23 @@ export const UpdateUserSchema = z
   });
 export type UpdateUserInput = z.infer<typeof UpdateUserSchema>;
 
+export const ChangePasswordSchema = z
+  .strictObject({
+    currentPassword: z.string().min(1, 'كلمة المرور الحالية مطلوبة').max(128),
+    newPassword: PasswordPolicySchema,
+  })
+  .refine((val) => val.currentPassword !== val.newPassword, {
+    path: ['newPassword'],
+    message: 'يجب أن تختلف كلمة المرور الجديدة عن كلمة المرور الحالية',
+  });
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
+export const AdminResetPasswordSchema = z.strictObject({
+  newPassword: PasswordPolicySchema,
+  mustChangePassword: z.boolean().default(true),
+});
+export type AdminResetPasswordInput = z.infer<typeof AdminResetPasswordSchema>;
+
 export const ListUsersQuerySchema = OffsetPaginationQuerySchema.extend({
   search: z.string().trim().max(120).optional(),
   accountType: z.enum(ACCOUNT_TYPES).optional(),
@@ -46,6 +63,16 @@ export const ListUsersQuerySchema = OffsetPaginationQuerySchema.extend({
     .optional(),
 });
 export type ListUsersQuery = z.infer<typeof ListUsersQuerySchema>;
+
+export const ListUsersCursorQuerySchema = CursorPaginationQuerySchema.extend({
+  search: z.string().trim().max(120).optional(),
+  accountType: z.enum(ACCOUNT_TYPES).optional(),
+  isActive: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+});
+export type ListUsersCursorQuery = z.infer<typeof ListUsersCursorQuerySchema>;
 
 export const CreateRoleSchema = z.strictObject({
   code: z
@@ -83,6 +110,13 @@ export const ListAuditLogsQuerySchema = OffsetPaginationQuerySchema.extend({
   actorUserId: UuidSchema.optional(),
 });
 export type ListAuditLogsQuery = z.infer<typeof ListAuditLogsQuerySchema>;
+
+export const ListAuditLogsCursorQuerySchema = CursorPaginationQuerySchema.extend({
+  action: z.string().trim().max(120).optional(),
+  entityType: z.string().trim().max(80).optional(),
+  actorUserId: UuidSchema.optional(),
+});
+export type ListAuditLogsCursorQuery = z.infer<typeof ListAuditLogsCursorQuerySchema>;
 
 export interface AuthUserDto {
   id: string;

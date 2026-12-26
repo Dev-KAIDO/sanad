@@ -65,12 +65,17 @@ const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
         {
           name: 'default',
           ttl: 60_000,
-          limit: 120,
+          limit: env.NODE_ENV === 'test' ? 500 : 120,
         },
         {
           name: 'auth',
           ttl: env.AUTH_RATE_LIMIT_TTL_MS,
           limit: env.AUTH_RATE_LIMIT_MAX,
+          skipIf: (ctx) => {
+            const req = ctx.switchToHttp().getRequest<{ path?: string; url?: string }>();
+            const url = req.path ?? req.url ?? '';
+            return !url.endsWith('/auth/login') && !url.endsWith('/auth/refresh');
+          },
         },
       ],
     }),

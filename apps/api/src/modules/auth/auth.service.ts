@@ -4,6 +4,7 @@ import {
   findForbiddenMerchantPermissions,
   type AuthSessionResponse,
   type AuthUserDto,
+  type ChangePasswordInput,
   type LoginInput,
 } from '@sanad/shared';
 import crypto from 'node:crypto';
@@ -19,6 +20,49 @@ export interface LoginResult {
   refreshExpiresAt: Date;
 }
 
+interface AtomicFailureRow {
+  failedAttempts: number;
+  lockedUntil: Date | null;
+}
+
+interface AtomicLoginSuccessRow {
+  id: string;
+  sessionVersion: number;
+}
+
+const USER_AUTH_SELECT = {
+  id: true,
+  email: true,
+  passwordHash: true,
+  fullName: true,
+  accountType: true,
+  isActive: true,
+  mustChangePassword: true,
+  sessionVersion: true,
+  failedLoginCount: true,
+  lockedUntil: true,
+  deletedAt: true,
+  userRoles: {
+    select: {
+      role: {
+        select: {
+          id: true,
+          code: true,
+          nameAr: true,
+          nameEn: true,
+          rolePermissions: {
+            select: {
+              permission: {
+                select: { code: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -33,37 +77,7 @@ export class AuthService {
     const email = input.email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({
       where: { email },
-      select: {
-        id: true,
-        email: true,
-        passwordHash: true,
-        fullName: true,
-        accountType: true,
-        isActive: true,
-        mustChangePassword: true,
-        failedLoginCount: true,
-        lockedUntil: true,
-        deletedAt: true,
-        userRoles: {
-          select: {
-            role: {
-              select: {
-                id: true,
-                code: true,
-                nameAr: true,
-                nameEn: true,
-                rolePermissions: {
-                  select: {
-                    permission: {
-                      select: { code: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: USER_AUTH_SELECT,
     });
 
     if (!user || user.deletedAt !== null || !user.isActive) {
@@ -102,35 +116,7 @@ export class AuthService {
     );
 
     if (!passwordValid) {
-      const nextCount = user.failedLoginCount + 1;
-      const shouldLock = nextCount >= this.env.AUTH_MAX_FAILED_LOGINS;
-      const lockedUntil = shouldLock
-        ? new Date(now.getTime() + this.env.AUTH_LOCKOUT_MINUTES * 60_000)
-        : null;
-
-      await this.prisma.$transaction(async (tx) => {
-        await tx.user.update({
-          where: { id: user.id },
-          data: {
-            failedLoginCount: shouldLock ? 0 : nextCount,
-            lockedUntil,
-          },
-        });
-        await this.auditService.log(
-          {
-            actorUserId: user.id,
-            action: shouldLock ? 'auth.account_locked' : 'auth.login_failed',
-            entityType: 'user',
-            entityId: user.id,
-            requestId: ctx.requestId,
-            ipAddress: ctx.ipAddress,
-            userAgent: ctx.userAgent,
-            metadata: { failedAttempts: nextCount },
-          },
-          tx,
-        );
-      });
-
+      await this.recordFailedLoginAtomically(user.id, now, ctx);
       throw new UnauthorizedException('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
     }
 
@@ -141,15 +127,40 @@ export class AuthService {
     );
     const tokenFamilyId = crypto.randomUUID();
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
-        data: {
-          failedLoginCount: 0,
-          lockedUntil: null,
-          lastLoginAt: now,
-        },
-      });
+    // Conditional atomic login update prevents racing past a concurrent lockout or deactivation.
+    const sessionVersion = await this.prisma.$transaction(async (tx) => {
+      const updatedRows = await tx.$queryRaw<AtomicLoginSuccessRow[]>`
+        UPDATE "users"
+        SET
+          "failed_login_count" = 0,
+          "locked_until" = NULL,
+          "last_login_at" = ${now}::timestamptz,
+          "updated_at" = ${now}::timestamptz
+        WHERE "id" = ${user.id}::uuid
+          AND "is_active" = true
+          AND "deleted_at" IS NULL
+          AND ("locked_until" IS NULL OR "locked_until" <= ${now}::timestamptz)
+        RETURNING "id", "session_version" AS "sessionVersion"
+      `;
+
+      const row = updatedRows[0];
+      if (!row) {
+        await this.auditService.log(
+          {
+            actorUserId: user.id,
+            action: 'auth.login_blocked_locked',
+            entityType: 'user',
+            entityId: user.id,
+            requestId: ctx.requestId,
+            ipAddress: ctx.ipAddress,
+            userAgent: ctx.userAgent,
+            metadata: { reason: 'concurrent_lock_or_deactivation' },
+          },
+          tx,
+        );
+        return null;
+      }
+
       await tx.userSession.create({
         data: {
           userId: user.id,
@@ -172,10 +183,16 @@ export class AuthService {
         },
         tx,
       );
+
+      return row.sessionVersion;
     });
 
+    if (sessionVersion === null) {
+      throw new UnauthorizedException('تم قفل الحساب مؤقتًا أو تعطيله، يُرجى المحاولة لاحقًا.');
+    }
+
     const userDto = this.toAuthUserDto(user);
-    const accessToken = await this.signAccessToken(userDto);
+    const accessToken = await this.signAccessToken(userDto, sessionVersion);
 
     return {
       session: {
@@ -186,6 +203,79 @@ export class AuthService {
       refreshToken,
       refreshExpiresAt,
     };
+  }
+
+  /**
+   * Single atomic row-level UPDATE eliminates lost updates when multiple invalid
+   * login attempts run concurrently against the same account.
+   */
+  private async recordFailedLoginAtomically(
+    userId: string,
+    now: Date,
+    ctx: RequestContext,
+  ): Promise<void> {
+    const lockUntilCandidate = new Date(now.getTime() + this.env.AUTH_LOCKOUT_MINUTES * 60_000);
+    const maxAttempts = this.env.AUTH_MAX_FAILED_LOGINS;
+
+    await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<AtomicFailureRow[]>`
+        UPDATE "users"
+        SET
+          "failed_login_count" = CASE
+            WHEN (CASE WHEN "locked_until" IS NOT NULL AND "locked_until" <= ${now}::timestamptz THEN 0 ELSE "failed_login_count" END) + 1 >= ${maxAttempts}::int THEN 0
+            ELSE (CASE WHEN "locked_until" IS NOT NULL AND "locked_until" <= ${now}::timestamptz THEN 0 ELSE "failed_login_count" END) + 1
+          END,
+          "locked_until" = CASE
+            WHEN (CASE WHEN "locked_until" IS NOT NULL AND "locked_until" <= ${now}::timestamptz THEN 0 ELSE "failed_login_count" END) + 1 >= ${maxAttempts}::int THEN ${lockUntilCandidate}::timestamptz
+            ELSE NULL
+          END,
+          "updated_at" = ${now}::timestamptz
+        WHERE "id" = ${userId}::uuid
+          AND ("locked_until" IS NULL OR "locked_until" <= ${now}::timestamptz)
+        RETURNING
+          CASE
+            WHEN "locked_until" IS NOT NULL THEN ${maxAttempts}::int
+            ELSE "failed_login_count"
+          END AS "failedAttempts",
+          "locked_until" AS "lockedUntil"
+      `;
+
+      const row = rows[0];
+      if (!row) {
+        await this.auditService.log(
+          {
+            actorUserId: userId,
+            action: 'auth.login_blocked_locked',
+            entityType: 'user',
+            entityId: userId,
+            requestId: ctx.requestId,
+            ipAddress: ctx.ipAddress,
+            userAgent: ctx.userAgent,
+            metadata: { reason: 'already_locked' },
+          },
+          tx,
+        );
+        return;
+      }
+
+      const locked = row.lockedUntil !== null;
+      await this.auditService.log(
+        {
+          actorUserId: userId,
+          action: locked ? 'auth.account_locked' : 'auth.login_failed',
+          entityType: 'user',
+          entityId: userId,
+          requestId: ctx.requestId,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          metadata: {
+            failedAttempts: Number(row.failedAttempts),
+            ...(locked && row.lockedUntil ? { lockedUntil: row.lockedUntil.toISOString() } : {}),
+          },
+        },
+        tx,
+      );
+    });
   }
 
   async refresh(rawRefreshToken: string | undefined, ctx: RequestContext): Promise<LoginResult> {
@@ -210,6 +300,7 @@ export class AuthService {
             accountType: true,
             isActive: true,
             mustChangePassword: true,
+            sessionVersion: true,
             deletedAt: true,
             userRoles: {
               select: {
@@ -305,7 +396,7 @@ export class AuthService {
     });
 
     const userDto = this.toAuthUserDto(existing.user);
-    const accessToken = await this.signAccessToken(userDto);
+    const accessToken = await this.signAccessToken(userDto, existing.user.sessionVersion);
 
     return {
       session: {
@@ -316,6 +407,59 @@ export class AuthService {
       refreshToken: nextRefreshToken,
       refreshExpiresAt: nextExpiresAt,
     };
+  }
+
+  async changePassword(
+    userId: string,
+    input: ChangePasswordInput,
+    ctx: RequestContext,
+  ): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, isActive: true, deletedAt: true },
+    });
+    if (!user || !user.isActive || user.deletedAt !== null) {
+      throw new UnauthorizedException('الحساب غير متاح.');
+    }
+
+    const currentValid = await this.passwordService.verifyPassword(
+      user.passwordHash,
+      input.currentPassword,
+    );
+    if (!currentValid) {
+      throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة.');
+    }
+
+    const nextHash = await this.passwordService.hashPassword(input.newPassword);
+    const now = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          passwordHash: nextHash,
+          mustChangePassword: false,
+          passwordChangedAt: now,
+          sessionVersion: { increment: 1 },
+        },
+      });
+      await tx.userSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now, revokedReason: 'password_changed' },
+      });
+      await this.auditService.log(
+        {
+          actorUserId: userId,
+          action: 'auth.password_changed',
+          entityType: 'user',
+          entityId: userId,
+          requestId: ctx.requestId,
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+        },
+        tx,
+      );
+    });
   }
 
   async logout(rawRefreshToken: string | undefined, ctx: RequestContext): Promise<void> {
@@ -381,11 +525,12 @@ export class AuthService {
     return this.toAuthUserDto(user);
   }
 
-  private signAccessToken(user: AuthUserDto): Promise<string> {
+  private signAccessToken(user: AuthUserDto, sessionVersion: number): Promise<string> {
     return this.jwtService.signAsync({
       sub: user.id,
       email: user.email,
       accountType: user.accountType,
+      sv: sessionVersion,
       typ: 'access' as const,
     });
   }

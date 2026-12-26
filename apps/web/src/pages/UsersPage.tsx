@@ -147,8 +147,10 @@ export function UsersPage() {
       cell: (row) => (
         <div className="min-w-0">
           <p className="font-medium text-ink">{row.fullName}</p>
-          <p dir="ltr" className="text-start text-xs text-ink-muted">
-            {row.email}
+          <p className="text-start text-xs text-ink-muted">
+            <span dir="ltr" className="inline-block">
+              {row.email}
+            </span>
           </p>
         </div>
       ),

@@ -4,6 +4,7 @@ import { APP_ENV_TOKEN, type AppEnv } from '../config/config.tokens.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { AccountTypeGuard } from './guards/account-type.guard.js';
+import { CsrfOriginGuard } from './guards/csrf-origin.guard.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { PermissionsGuard } from './guards/permissions.guard.js';
 import { PasswordService } from './password.service.js';
@@ -25,10 +26,18 @@ import { PasswordService } from './password.service.js';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, PasswordService, JwtAuthGuard, PermissionsGuard, AccountTypeGuard],
+  providers: [
+    AuthService,
+    PasswordService,
+    CsrfOriginGuard,
+    JwtAuthGuard,
+    PermissionsGuard,
+    AccountTypeGuard,
+  ],
   exports: [
     AuthService,
     PasswordService,
+    CsrfOriginGuard,
     JwtAuthGuard,
     PermissionsGuard,
     AccountTypeGuard,

@@ -19,6 +19,8 @@ export interface JwtAccessPayload {
   sub: string;
   email: string;
   accountType: AccountType;
+  /** Matches users.session_version for instant revocation of active access JWTs. */
+  sv: number;
   typ: 'access';
   iat?: number;
   exp?: number;
