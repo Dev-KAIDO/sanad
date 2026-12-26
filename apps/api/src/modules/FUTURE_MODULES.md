@@ -1,15 +1,16 @@
-# Future Backend Domain Modules (Planned — NOT Implemented in Phase 1)
+# Backend Domain Module Boundaries
 
-This directory intentionally contains only the **Phase 1 foundation modules**:
-`config`, `database`, `health`, `audit`, `auth`, `users`, `roles`, `organization`.
+Implemented modules:
+- **Phase 1 (Foundation):** `config`, `database`, `health`, `audit`, `auth`, `users`, `roles`, `organization`.
+- **Phase 2 (Beneficiaries & Families):** `beneficiaries`, `families`, `duplicate-review`.
 
-The following domain boundaries are reserved for future approved phases:
+The following domain boundaries remain reserved for future approved phases:
 
 | Module Directory | Phase | Responsibility & Core Boundary Rules |
 |---|---|---|
-| `beneficiaries/` | 2 | Individual & household records, immutable legal names + normalized Arabic search keys, verification statuses, keyset pagination. |
-| `family-relationships/` | 2 | Household member graph, head-of-household, effective-dated relationship history, cycle prevention. |
-| `duplicate-review/` | 2 | Candidate duplicate scoring (`pg_trgm` + ID/DOB/phone) and manual staff review queue. **Never auto-merge.** |
+| `beneficiaries/` *(implemented in Phase 2)* | 2 | Individual records, immutable legal names + normalized Arabic search keys, archive status, keyset pagination, optimistic concurrency. |
+| `families/` *(implemented in Phase 2)* | 2 | Household records, head-of-household representation, history-preserving membership graph (`family_memberships`), atomic transfers. |
+| `duplicate-review/` *(implemented in Phase 2)* | 2 | Explainable candidate duplicate scoring (`pg_trgm` + ID/DOB/phone/family) and manual staff review queue. **Never auto-merge.** |
 | `aid-programs/` | 3 | Humanitarian programs, funding caps, versioned eligibility rules, entitlement cycles. |
 | `entitlements/` | 3 | Reproducible entitlement calculations, issuance batches, appeal/override audit trail. |
 | `merchants/` | 4 | Approved merchants/suppliers, branches, contracts, strictly isolated merchant accounts. |

@@ -6,7 +6,12 @@ import { AppShell } from './components/layout/AppShell';
 import { Alert, Spinner } from './components/ui';
 import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { AuditLogsPage } from './pages/AuditLogsPage';
+import { BeneficiariesPage } from './pages/BeneficiariesPage';
+import { BeneficiaryDetailPage } from './pages/BeneficiaryDetailPage';
 import { DesignSystemPage } from './pages/DesignSystemPage';
+import { DuplicateReviewPage } from './pages/DuplicateReviewPage';
+import { FamiliesPage } from './pages/FamiliesPage';
+import { FamilyDetailPage } from './pages/FamilyDetailPage';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RolesPage } from './pages/RolesPage';
@@ -88,6 +93,46 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <OverviewPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/beneficiaries"
+              element={
+                <ProtectedRoute permission={PERMISSIONS.BENEFICIARIES_READ}>
+                  <BeneficiariesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/beneficiaries/:id"
+              element={
+                <ProtectedRoute permission={PERMISSIONS.BENEFICIARIES_READ}>
+                  <BeneficiaryDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/families"
+              element={
+                <ProtectedRoute permission={PERMISSIONS.BENEFICIARIES_READ}>
+                  <FamiliesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/families/:id"
+              element={
+                <ProtectedRoute permission={PERMISSIONS.BENEFICIARIES_READ}>
+                  <FamilyDetailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/duplicates"
+              element={
+                <ProtectedRoute permission={PERMISSIONS.BENEFICIARIES_READ}>
+                  <DuplicateReviewPage />
                 </ProtectedRoute>
               }
             />
