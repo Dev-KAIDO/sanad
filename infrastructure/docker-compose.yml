@@ -2,8 +2,12 @@
 # Usage:
 #   PostgreSQL only (recommended for local dev):
 #     docker compose -f infrastructure/docker-compose.yml up -d postgres
-#   Full stack profile:
+#   Full stack profile (migrations + least-privilege role bootstrap + API + Web):
 #     docker compose -f infrastructure/docker-compose.yml --profile full up --build
+#
+# Database Role Separation:
+#   - POSTGRES_USER (default: sanad_app): owner/migration role used ONLY by postgres & one-shot db-init.
+#   - SANAD_RUNTIME_USER (default: sanad_runtime): non-owner least-privilege role used by the running api.
 
 name: sanad
 
@@ -32,6 +36,38 @@ services:
       timeout: 5s
       retries: 10
 
+  db-init:
+    profiles: ['full']
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/api.Dockerfile
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Owner credentials exist ONLY inside this short-lived init container (never passed to api).
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sanad_app}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or infrastructure/.env}@postgres:5432/${POSTGRES_DB:-sanad_dev}?schema=public
+      SANAD_RUNTIME_USER: ${SANAD_RUNTIME_USER:-sanad_runtime}
+      SANAD_RUNTIME_PASSWORD: ${SANAD_RUNTIME_PASSWORD:?Set SANAD_RUNTIME_PASSWORD in environment or infrastructure/.env}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-}
+    command:
+      - sh
+      - -c
+      - >-
+        set -e &&
+        cd /app/apps/api &&
+        /app/node_modules/.bin/prisma migrate deploy &&
+        cd /app &&
+        node scripts/bootstrap-runtime-role.mjs &&
+        if [ -n "$$BOOTSTRAP_ADMIN_EMAIL" ] && [ -n "$$BOOTSTRAP_ADMIN_PASSWORD" ]; then
+          cd /app/apps/api && /app/node_modules/.bin/tsx prisma/seed.ts;
+        else
+          echo "Skipping db:seed (BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_ADMIN_PASSWORD not set).";
+        fi
+
   api:
     profiles: ['full']
     build:
@@ -41,15 +77,30 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
     environment:
       NODE_ENV: production
       PORT: 3000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-sanad_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sanad_dev}?schema=public
+      # Strictly uses least-privilege non-owner runtime role (NOT POSTGRES_USER / sanad_app).
+      DATABASE_URL: postgresql://${SANAD_RUNTIME_USER:-sanad_runtime}:${SANAD_RUNTIME_PASSWORD:?Set SANAD_RUNTIME_PASSWORD in environment or infrastructure/.env}@postgres:5432/${POSTGRES_DB:-sanad_dev}?schema=public
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET (>=32 chars)}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
       SWAGGER_ENABLED: 'false'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     ports:
       - '3000:3000'
 
@@ -60,7 +111,8 @@ services:
       dockerfile: infrastructure/docker/web.Dockerfile
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - '8080:80'
 
