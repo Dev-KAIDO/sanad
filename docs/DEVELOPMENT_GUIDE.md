@@ -34,14 +34,18 @@ Generate a cryptographically random `JWT_ACCESS_SECRET` (minimum 32 bytes):
 node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ```
 
-### Step 3: Start PostgreSQL 18
+### Step 3: Start PostgreSQL 18 (UTF-8 Arabic `pg_trgm` Required)
 Choose **one** option:
 - **Option A — Docker Compose (recommended for clean parity):**
   ```bash
   docker compose -f infrastructure/docker-compose.yml up -d postgres
   ```
-- **Option B — Existing Local PostgreSQL 18 Service:**
-  Create a dedicated database & least-privilege dev user (e.g., `sanad_dev` / `sanad_app`) and update `DATABASE_URL` in `apps/api/.env`.
+  > **PostgreSQL 18 Docker volume note:** The official `postgres:18` / `postgres:18-alpine` image stores `PGDATA` under `/var/lib/postgresql/18/docker` and mounts `/var/lib/postgresql` (not `/var/lib/postgresql/data`). Never mount a pre-PG18 data volume directly into PG18.
+- **Option B — Existing Local PostgreSQL 18 Service (Windows / Linux):**
+  Create a dedicated database & least-privilege dev user with a **UTF-8 libc `LC_CTYPE`** that classifies Arabic letters as alphanumeric:
+  - **Linux / Docker:** `en_US.utf8` (`LC_COLLATE = 'en_US.utf8' LC_CTYPE = 'en_US.utf8'`)
+  - **Windows:** `English_United States.utf8` (`CREATE DATABASE sanad_dev TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'English_United States.utf8' LC_CTYPE 'English_United States.utf8';`)
+  - **Unsupported:** Plain `C` / `POSIX` `LC_CTYPE` — even with `LOCALE_PROVIDER = icu` or `builtin C.UTF-8` — causes `pg_trgm` to return `0` Arabic trigrams. Verify behavior via `GET /api/v1/health/ready` (`arabicSearch.status === "ok"`). SANAD never alters or recreates an existing database automatically.
 
 ### Step 4: Generate Prisma Client, Apply Migrations & Seed Foundation Data
 ```bash

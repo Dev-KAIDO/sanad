@@ -22,17 +22,12 @@ export class HealthController {
 
   @Public()
   @Get('ready')
-  @ApiOperation({ summary: 'Readiness probe (verifies PostgreSQL connectivity)' })
+  @ApiOperation({
+    summary: 'Readiness probe (verifies PostgreSQL connectivity and Arabic pg_trgm behavior)',
+  })
   async ready(): Promise<HealthResponseDto> {
-    const dbOk = await this.prisma.ping();
-    const payload: HealthResponseDto = {
-      status: dbOk ? 'ok' : 'degraded',
-      service: 'sanad-api',
-      version: '0.1.0',
-      timestamp: new Date().toISOString(),
-      database: dbOk ? 'connected' : 'unreachable',
-    };
-    if (!dbOk) {
+    const payload = await this.buildStatusPayload();
+    if (payload.status !== 'ok') {
       throw new ServiceUnavailableException(payload);
     }
     return payload;
@@ -41,14 +36,41 @@ export class HealthController {
   @Public()
   @Get()
   @ApiOperation({ summary: 'Service status overview' })
-  async status(): Promise<HealthResponseDto> {
+  status(): Promise<HealthResponseDto> {
+    return this.buildStatusPayload();
+  }
+
+  private async buildStatusPayload(): Promise<HealthResponseDto> {
     const dbOk = await this.prisma.ping();
+    if (!dbOk) {
+      return {
+        status: 'degraded',
+        service: 'sanad-api',
+        version: '0.1.0',
+        timestamp: new Date().toISOString(),
+        database: 'unreachable',
+        arabicSearch: {
+          status: 'unavailable',
+          pgTrgmInstalled: false,
+          trigramCount: 0,
+          similarity: 0,
+          datcollate: null,
+          datctype: null,
+          datlocprovider: null,
+          datlocale: null,
+          diagnostic: 'Database is unreachable; Arabic pg_trgm probe was skipped.',
+        },
+      };
+    }
+
+    const arabicSearch = await this.prisma.checkArabicTrgmSupport();
     return {
-      status: dbOk ? 'ok' : 'degraded',
+      status: arabicSearch.status === 'ok' ? 'ok' : 'degraded',
       service: 'sanad-api',
       version: '0.1.0',
       timestamp: new Date().toISOString(),
-      database: dbOk ? 'connected' : 'unreachable',
+      database: 'connected',
+      arabicSearch,
     };
   }
 }

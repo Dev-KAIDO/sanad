@@ -52,10 +52,19 @@ model User {
   updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt          DateTime?   @map("deleted_at") @db.Timestamptz(6)
 
-  userRoles     UserRole[]    @relation("UserAssignedRoles")
-  assignedRoles UserRole[]    @relation("RolesAssignedByUser")
-  sessions      UserSession[]
-  auditLogs     AuditLog[]    @relation("AuditActor")
+  userRoles            UserRole[]            @relation("UserAssignedRoles")
+  assignedRoles        UserRole[]            @relation("RolesAssignedByUser")
+  sessions             UserSession[]
+  auditLogs            AuditLog[]            @relation("AuditActor")
+  createdBeneficiaries Beneficiary[]         @relation("BeneficiaryCreatedBy")
+  updatedBeneficiaries Beneficiary[]         @relation("BeneficiaryUpdatedBy")
+  archivedBeneficiaries Beneficiary[]        @relation("BeneficiaryArchivedBy")
+  createdFamilies      Family[]              @relation("FamilyCreatedBy")
+  updatedFamilies      Family[]              @relation("FamilyUpdatedBy")
+  archivedFamilies     Family[]              @relation("FamilyArchivedBy")
+  addedMemberships     FamilyMembership[]    @relation("MembershipAddedBy")
+  endedMemberships     FamilyMembership[]    @relation("MembershipEndedBy")
+  reviewedDuplicates   DuplicateCandidate[]  @relation("DuplicateReviewedBy")
 
   @@index([accountType, isActive], map: "idx_users_account_type_active")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_users_created_id_desc")
@@ -167,4 +176,205 @@ model AuditLog {
   @@index([entityType, entityId, createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_entity_created_id_desc")
   @@index([action, createdAt(sort: Desc), id(sort: Desc)], map: "idx_audit_logs_action_created_id_desc")
   @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — Beneficiaries, Families, Memberships, Duplicate Candidate Review
+// ---------------------------------------------------------------------------
+
+enum RecordStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("record_status")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  UNKNOWN
+
+  @@map("gender")
+}
+
+enum NationalIdType {
+  NATIONAL_ID
+  PASSPORT
+  REFUGEE_CARD
+  CIVIL_REGISTRY
+  OTHER
+
+  @@map("national_id_type")
+}
+
+enum RelationshipType {
+  HEAD
+  SPOUSE
+  SON
+  DAUGHTER
+  FATHER
+  MOTHER
+  BROTHER
+  SISTER
+  GRANDPARENT
+  GRANDCHILD
+  DEPENDENT
+  OTHER
+
+  @@map("relationship_type")
+}
+
+enum DuplicateConfidenceLevel {
+  LOW
+  MEDIUM
+  HIGH
+
+  @@map("duplicate_confidence_level")
+}
+
+enum DuplicateReviewStatus {
+  PENDING
+  CONFIRMED_DUPLICATE
+  DISMISSED
+  DEFERRED
+
+  @@map("duplicate_review_status")
+}
+
+model Beneficiary {
+  id                     String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  fileNumber             String          @unique @map("file_number") @db.VarChar(32)
+  firstName              String          @map("first_name") @db.VarChar(80)
+  fatherName             String          @map("father_name") @db.VarChar(80)
+  grandfatherName        String?         @map("grandfather_name") @db.VarChar(80)
+  familyName             String          @map("family_name") @db.VarChar(80)
+  fullNameRaw            String          @map("full_name_raw") @db.VarChar(340)
+  fullNameNormalized     String          @map("full_name_normalized") @db.VarChar(340)
+  fullNameFuzzyKey       String          @map("full_name_fuzzy_key") @db.VarChar(340)
+  gender                 Gender          @default(UNKNOWN)
+  dateOfBirth            DateTime?       @map("date_of_birth") @db.Date
+  nationalIdType         NationalIdType? @map("national_id_type")
+  nationalIdRaw          String?         @map("national_id_raw") @db.VarChar(64)
+  nationalIdNormalized   String?         @map("national_id_normalized") @db.VarChar(64)
+  phoneRaw               String?         @map("phone_raw") @db.VarChar(40)
+  phoneNormalized        String?         @map("phone_normalized") @db.VarChar(32)
+  alternatePhoneRaw      String?         @map("alternate_phone_raw") @db.VarChar(40)
+  alternatePhoneNormalized String?       @map("alternate_phone_normalized") @db.VarChar(32)
+  governorate            String?         @db.VarChar(100)
+  district               String?         @db.VarChar(100)
+  addressLine            String?         @map("address_line") @db.VarChar(300)
+  notes                  String?         @db.VarChar(1000)
+  status                 RecordStatus    @default(ACTIVE)
+  version                Int             @default(1)
+  archivedAt             DateTime?       @map("archived_at") @db.Timestamptz(6)
+  archivedById           String?         @map("archived_by_id") @db.Uuid
+  archiveReason          String?         @map("archive_reason") @db.VarChar(300)
+  createdById            String?         @map("created_by_id") @db.Uuid
+  updatedById            String?         @map("updated_by_id") @db.Uuid
+  createdAt              DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy       User?                @relation("BeneficiaryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy       User?                @relation("BeneficiaryUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  archivedBy      User?                @relation("BeneficiaryArchivedBy", fields: [archivedById], references: [id], onDelete: SetNull)
+  headedFamilies  Family[]             @relation("FamilyHead")
+  memberships     FamilyMembership[]
+  duplicatesAsA   DuplicateCandidate[] @relation("DuplicateBeneficiaryA")
+  duplicatesAsB   DuplicateCandidate[] @relation("DuplicateBeneficiaryB")
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_beneficiaries_created_id_desc")
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)], map: "idx_beneficiaries_status_created_id_desc")
+  @@index([phoneNormalized], map: "idx_beneficiaries_phone_norm")
+  @@index([alternatePhoneNormalized], map: "idx_beneficiaries_alt_phone_norm")
+  @@index([dateOfBirth], map: "idx_beneficiaries_dob")
+  @@index([governorate], map: "idx_beneficiaries_governorate")
+  @@map("beneficiaries")
+}
+
+model Family {
+  id                     String       @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  familyCode             String       @unique @map("family_code") @db.VarChar(32)
+  familyName             String       @map("family_name") @db.VarChar(160)
+  familyNameNormalized   String       @map("family_name_normalized") @db.VarChar(160)
+  headBeneficiaryId      String?      @map("head_beneficiary_id") @db.Uuid
+  governorate            String?      @db.VarChar(100)
+  district               String?      @db.VarChar(100)
+  addressLine            String?      @map("address_line") @db.VarChar(300)
+  primaryPhoneRaw        String?      @map("primary_phone_raw") @db.VarChar(40)
+  primaryPhoneNormalized String?      @map("primary_phone_normalized") @db.VarChar(32)
+  notes                  String?      @db.VarChar(1000)
+  status                 RecordStatus @default(ACTIVE)
+  version                Int          @default(1)
+  archivedAt             DateTime?    @map("archived_at") @db.Timestamptz(6)
+  archivedById           String?      @map("archived_by_id") @db.Uuid
+  archiveReason          String?      @map("archive_reason") @db.VarChar(300)
+  createdById            String?      @map("created_by_id") @db.Uuid
+  updatedById            String?      @map("updated_by_id") @db.Uuid
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  headBeneficiary Beneficiary?       @relation("FamilyHead", fields: [headBeneficiaryId], references: [id], onDelete: Restrict)
+  createdBy       User?              @relation("FamilyCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy       User?              @relation("FamilyUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  archivedBy      User?              @relation("FamilyArchivedBy", fields: [archivedById], references: [id], onDelete: SetNull)
+  memberships     FamilyMembership[]
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "idx_families_created_id_desc")
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)], map: "idx_families_status_created_id_desc")
+  @@index([headBeneficiaryId], map: "idx_families_head_beneficiary_id")
+  @@index([governorate], map: "idx_families_governorate")
+  @@map("families")
+}
+
+/// History-preserving membership ledger. Past memberships are end-dated (is_current=false, left_at), never deleted.
+model FamilyMembership {
+  id               String           @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  familyId         String           @map("family_id") @db.Uuid
+  beneficiaryId    String           @map("beneficiary_id") @db.Uuid
+  relationshipType RelationshipType @map("relationship_type")
+  isCurrent        Boolean          @default(true) @map("is_current")
+  joinedAt         DateTime         @default(now()) @map("joined_at") @db.Timestamptz(6)
+  leftAt           DateTime?        @map("left_at") @db.Timestamptz(6)
+  leaveReason      String?          @map("leave_reason") @db.VarChar(300)
+  addedById        String?          @map("added_by_id") @db.Uuid
+  endedById        String?          @map("ended_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  family      Family      @relation(fields: [familyId], references: [id], onDelete: Restrict)
+  beneficiary Beneficiary @relation(fields: [beneficiaryId], references: [id], onDelete: Restrict)
+  addedBy     User?       @relation("MembershipAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  endedBy     User?       @relation("MembershipEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
+
+  @@index([familyId, isCurrent], map: "idx_family_memberships_family_current")
+  @@index([beneficiaryId, isCurrent], map: "idx_family_memberships_beneficiary_current")
+  @@index([beneficiaryId, joinedAt(sort: Desc)], map: "idx_family_memberships_beneficiary_history")
+  @@map("family_memberships")
+}
+
+/// Explainable human-in-the-loop duplicate review queue. Never triggers automatic merging or deletion.
+model DuplicateCandidate {
+  id              String                   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  beneficiaryAId  String                   @map("beneficiary_a_id") @db.Uuid
+  beneficiaryBId  String                   @map("beneficiary_b_id") @db.Uuid
+  confidenceScore Int                      @map("confidence_score")
+  confidenceLevel DuplicateConfidenceLevel @map("confidence_level")
+  matchReasons    Json                     @map("match_reasons") @db.JsonB
+  status          DuplicateReviewStatus    @default(PENDING)
+  reviewNote      String?                  @map("review_note") @db.VarChar(500)
+  reviewedById    String?                  @map("reviewed_by_id") @db.Uuid
+  reviewedAt      DateTime?                @map("reviewed_at") @db.Timestamptz(6)
+  detectedAt      DateTime                 @default(now()) @map("detected_at") @db.Timestamptz(6)
+  updatedAt       DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  beneficiaryA Beneficiary @relation("DuplicateBeneficiaryA", fields: [beneficiaryAId], references: [id], onDelete: Restrict)
+  beneficiaryB Beneficiary @relation("DuplicateBeneficiaryB", fields: [beneficiaryBId], references: [id], onDelete: Restrict)
+  reviewedBy   User?       @relation("DuplicateReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([beneficiaryAId, beneficiaryBId], map: "uq_duplicate_candidates_pair")
+  @@index([status, confidenceScore(sort: Desc), id(sort: Desc)], map: "idx_dup_candidates_status_score_id_desc")
+  @@index([beneficiaryAId], map: "idx_dup_candidates_a")
+  @@index([beneficiaryBId], map: "idx_dup_candidates_b")
+  @@index([detectedAt(sort: Desc), id(sort: Desc)], map: "idx_dup_candidates_detected_id_desc")
+  @@map("duplicate_candidates")
 }

@@ -214,6 +214,14 @@ Store the **original legal name verbatim** (`first_name`, `father_name`, `grandf
 6. Unify Hamza-on-Waw/Ya variants where appropriate for fuzzy matching (`ؤ` → `و`, `ئ` → `ي`) in a secondary phonetic/fuzzy key while preserving the canonical normalized key.
 7. Normalize Arabic-Indic digits (`٠-٩` → `0-9`) for national IDs, phone numbers, and codes.
 
+### Supported Locale & Arabic `pg_trgm` Verification Requirement
+PostgreSQL's `pg_trgm` extension classifies word characters using the database's libc **`LC_CTYPE`**. On PostgreSQL 18:
+- **Supported (Linux / Docker):** `en_US.utf8` (verified via CI Behavioral Probe).
+- **Supported (Windows):** `English_United States.utf8` (verified locally: `show_trgm` returns `23` trigrams and `similarity('عبدالرحمن محمود الزعبي', 'عبد الرحمن محمود الزعبي') = 0.875`).
+- **Unsupported:** `LC_CTYPE = C` — **even when combined with `LOCALE_PROVIDER = icu` (`ar`) or `builtin` (`C.UTF-8`)** — causes `pg_trgm` to return `0` Arabic trigrams and `similarity = 0`.
+
+The API validates **actual runtime `pg_trgm` Arabic behavior** (never trusting locale strings alone) on startup (`PrismaService.onModuleInit`) and in `GET /api/v1/health/ready` (returns HTTP `503` with an actionable diagnostic if unsupported, without altering or recreating any existing database).
+
 ### Duplicate Detection Policy (Strict Human-in-the-Loop)
 - Use PostgreSQL `pg_trgm` GIN indexes on `full_name_normalized` combined with exact/fuzzy checks on national ID, date of birth, phone, and household links to surface **potential duplicate candidates** scored by confidence.
 - **CRITICAL INVARIANT: SANAD must NEVER automatically merge individuals based solely on similar names.** Shared Arabic family and compound names are extremely common.

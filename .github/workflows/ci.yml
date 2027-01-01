@@ -93,3 +93,98 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+  compose-smoke:
+    name: Docker Compose Runtime & Least-Privilege Verification
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_DB: sanad_dev
+      POSTGRES_USER: sanad_app
+      SANAD_RUNTIME_USER: sanad_runtime
+      CORS_ORIGINS: http://localhost:8080
+      COOKIE_SECURE: 'true'
+      COOKIE_SAME_SITE: lax
+      BOOTSTRAP_ADMIN_EMAIL: admin@sanad.local
+      BOOTSTRAP_ADMIN_NAME: Compose CI Admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Generate ephemeral CI-only secrets (masked)
+        run: |
+          PG_PW="$(openssl rand -hex 24)"
+          RT_PW="$(openssl rand -hex 24)"
+          JWT_SEC="$(openssl rand -hex 32)"
+          ADM_PW="CiAdm!$(openssl rand -hex 8)"
+          echo "::add-mask::${PG_PW}"
+          echo "::add-mask::${RT_PW}"
+          echo "::add-mask::${JWT_SEC}"
+          echo "::add-mask::${ADM_PW}"
+          {
+            echo "POSTGRES_PASSWORD=${PG_PW}"
+            echo "SANAD_RUNTIME_PASSWORD=${RT_PW}"
+            echo "JWT_ACCESS_SECRET=${JWT_SEC}"
+            echo "BOOTSTRAP_ADMIN_PASSWORD=${ADM_PW}"
+          } >> "$GITHUB_ENV"
+      - name: Start full Docker Compose stack (db-init as sanad_app, api as sanad_runtime)
+        run: |
+          docker compose -f infrastructure/docker-compose.yml --profile full up -d --build --wait
+      - name: Assert api container holds runtime credentials only (never owner role/password)
+        run: |
+          API_DB_URL="$(docker compose -f infrastructure/docker-compose.yml --profile full exec -T api printenv DATABASE_URL)"
+          echo "::add-mask::${API_DB_URL}"
+          case "$API_DB_URL" in
+            postgresql://sanad_runtime:*) ;;
+            *) echo "ERROR: api DATABASE_URL does not connect as sanad_runtime" >&2; exit 1 ;;
+          esac
+          if docker compose -f infrastructure/docker-compose.yml --profile full exec -T api sh -c 'test -n "$POSTGRES_PASSWORD" || test -n "$BOOTSTRAP_ADMIN_PASSWORD"'; then
+            echo "ERROR: owner/bootstrap password leaked into api container environment" >&2
+            exit 1
+          fi
+          echo "Verified api container env uses sanad_runtime and excludes owner/bootstrap passwords."
+      - name: Verify least-privilege role, ownership, DDL/trigger denials, and Arabic pg_trgm
+        env:
+          DATABASE_URL: postgresql://sanad_app:${{ env.POSTGRES_PASSWORD }}@127.0.0.1:5432/sanad_dev?schema=public
+        run: node scripts/ci-verify-pg-audit.mjs
+      - name: Start secondary API container against unsupported LC_CTYPE=C database
+        run: |
+          docker compose -f infrastructure/docker-compose.yml --profile full exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" postgres \
+            psql -U sanad_app -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE sanad_unsupported_c TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';"
+          docker compose -f infrastructure/docker-compose.yml --profile full exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" postgres \
+            psql -U sanad_app -d sanad_unsupported_c -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+          docker compose -f infrastructure/docker-compose.yml --profile full exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" postgres \
+            psql -U sanad_app -d sanad_unsupported_c -v ON_ERROR_STOP=1 \
+            -c "GRANT CONNECT ON DATABASE sanad_unsupported_c TO sanad_runtime;"
+          API_IMAGE="$(docker compose -f infrastructure/docker-compose.yml --profile full images -q api | head -n 1)"
+          DOCKER_NET="$(docker inspect sanad-postgres --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')"
+          docker run -d --name sanad-api-c-check --network "$DOCKER_NET" -p 3002:3000 \
+            -e NODE_ENV=production \
+            -e PORT=3000 \
+            -e DATABASE_URL="postgresql://sanad_runtime:${SANAD_RUNTIME_PASSWORD}@postgres:5432/sanad_unsupported_c?schema=public" \
+            -e JWT_ACCESS_SECRET="$JWT_ACCESS_SECRET" \
+            -e CORS_ORIGINS="http://localhost:8080" \
+            -e COOKIE_SECURE=true \
+            -e COOKIE_SAME_SITE=lax \
+            -e SWAGGER_ENABLED=false \
+            "$API_IMAGE"
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3002/api/v1/health/live >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+      - name: Run live Compose smoke, pg_stat_activity session check, and C-locale rejection test
+        env:
+          OWNER_DATABASE_URL: postgresql://sanad_app:${{ env.POSTGRES_PASSWORD }}@127.0.0.1:5432/sanad_dev?schema=public
+          API_BASE_URL: http://127.0.0.1:3000/api/v1
+          WEB_BASE_URL: http://127.0.0.1:8080
+          UNSUPPORTED_API_BASE_URL: http://127.0.0.1:3002/api/v1
+        run: node scripts/ci-verify-compose.mjs
+      - name: Tear down disposable CI Compose stack
+        if: always()
+        run: |
+          docker rm -f sanad-api-c-check >/dev/null 2>&1 || true
+          docker compose -f infrastructure/docker-compose.yml --profile full down -v --remove-orphans || true

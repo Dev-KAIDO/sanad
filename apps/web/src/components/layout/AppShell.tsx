@@ -2,12 +2,15 @@ import { PERMISSIONS, type HealthResponseDto } from '@sanad/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   FileText,
+  Home,
   Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Palette,
+  Scale,
   ShieldCheck,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -28,6 +31,19 @@ interface NavEntry {
 
 const NAV_ITEMS: NavEntry[] = [
   { to: '/', label: 'نظرة عامة', icon: LayoutDashboard, end: true },
+  {
+    to: '/beneficiaries',
+    label: 'المستفيدون',
+    icon: UserCheck,
+    permission: PERMISSIONS.BENEFICIARIES_READ,
+  },
+  { to: '/families', label: 'الأسر', icon: Home, permission: PERMISSIONS.BENEFICIARIES_READ },
+  {
+    to: '/duplicates',
+    label: 'مراجعة التكرارات',
+    icon: Scale,
+    permission: PERMISSIONS.BENEFICIARIES_READ,
+  },
   { to: '/users', label: 'المستخدمون', icon: Users, permission: PERMISSIONS.USERS_READ },
   {
     to: '/roles',
@@ -78,7 +94,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <SanadMark className="h-8 w-8" />
           <div className="min-w-0 leading-tight">
             <p className="text-sm font-semibold text-ink">سند</p>
-            <p className="truncate text-[11px] text-ink-muted">المرحلة الأولى — التأسيس</p>
+            <p className="truncate text-[11px] text-ink-muted">إدارة العمل الإنساني</p>
           </div>
         </div>
         <button

@@ -11,9 +11,12 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { AccountTypeGuard } from './modules/auth/guards/account-type.guard.js';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard.js';
 import { PermissionsGuard } from './modules/auth/guards/permissions.guard.js';
+import { BeneficiariesModule } from './modules/beneficiaries/beneficiaries.module.js';
 import { AppConfigModule } from './modules/config/app-config.module.js';
 import { APP_ENV_TOKEN, type AppEnv } from './modules/config/config.tokens.js';
 import { DatabaseModule } from './modules/database/database.module.js';
+import { DuplicateReviewModule } from './modules/duplicate-review/duplicate-review.module.js';
+import { FamiliesModule } from './modules/families/families.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { OrganizationModule } from './modules/organization/organization.module.js';
 import { RolesModule } from './modules/roles/roles.module.js';
@@ -86,6 +89,9 @@ const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
     UsersModule,
     RolesModule,
     OrganizationModule,
+    DuplicateReviewModule,
+    BeneficiariesModule,
+    FamiliesModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: ProblemDetailsFilter },

@@ -11,6 +11,8 @@ RUN npm ci --workspace=@sanad/shared --workspace=@sanad/api --include-workspace-
 
 COPY packages/shared ./packages/shared
 COPY apps/api ./apps/api
+COPY scripts/bootstrap-runtime-role.mjs ./scripts/bootstrap-runtime-role.mjs
+COPY infrastructure/docker/postgres/02-audit-least-privilege.sql ./infrastructure/docker/postgres/02-audit-least-privilege.sql
 
 RUN npm run build --workspace @sanad/shared && npm run build --workspace @sanad/api
 
@@ -28,6 +30,9 @@ COPY --from=builder --chown=sanad:sanad /app/apps/api/package.json ./apps/api/
 COPY --from=builder --chown=sanad:sanad /app/apps/api/dist ./apps/api/dist
 COPY --from=builder --chown=sanad:sanad /app/apps/api/prisma ./apps/api/prisma
 COPY --from=builder --chown=sanad:sanad /app/apps/api/prisma.config.ts ./apps/api/prisma.config.ts
+COPY --from=builder --chown=sanad:sanad /app/apps/api/src/generated ./apps/api/src/generated
+COPY --from=builder --chown=sanad:sanad /app/scripts/bootstrap-runtime-role.mjs ./scripts/bootstrap-runtime-role.mjs
+COPY --from=builder --chown=sanad:sanad /app/infrastructure/docker/postgres/02-audit-least-privilege.sql ./infrastructure/docker/postgres/02-audit-least-privilege.sql
 
 USER sanad
 EXPOSE 3000
