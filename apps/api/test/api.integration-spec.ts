@@ -90,6 +90,11 @@ describeIfDb('SANAD API Live PostgreSQL Integration Tests', () => {
 
     const ready = await request(app.getHttpServer()).get('/api/v1/health/ready').expect(200);
     expect(ready.body.database).toBe('connected');
+    expect(ready.body.arabicSearch).toBeDefined();
+    expect(ready.body.arabicSearch.status).toBe('ok');
+    expect(ready.body.arabicSearch.pgTrgmInstalled).toBe(true);
+    expect(ready.body.arabicSearch.trigramCount).toBeGreaterThanOrEqual(5);
+    expect(ready.body.arabicSearch.similarity).toBeGreaterThanOrEqual(0.5);
   });
 
   it('denies unauthenticated access with RFC 9457 ProblemDetails and rejects extra fields', async () => {

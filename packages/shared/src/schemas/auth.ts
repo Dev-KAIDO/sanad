@@ -192,10 +192,23 @@ export interface AuditLogDto {
   createdAt: string;
 }
 
+export interface ArabicTrgmHealthDto {
+  status: 'ok' | 'unsupported' | 'unavailable';
+  pgTrgmInstalled: boolean;
+  trigramCount: number;
+  similarity: number;
+  datcollate: string | null;
+  datctype: string | null;
+  datlocprovider: string | null;
+  datlocale: string | null;
+  diagnostic: string | null;
+}
+
 export interface HealthResponseDto {
   status: 'ok' | 'degraded';
   service: string;
   version: string;
   timestamp: string;
   database: 'connected' | 'unreachable';
+  arabicSearch?: ArabicTrgmHealthDto;
 }

@@ -37,6 +37,9 @@ Before releasing beneficiary search or distribution workflows to production, exe
    - Normalized Arabic prefix & trigram (`pg_trgm`) search (expects `Bitmap Index Scan` / `Index Scan`, never full `Seq Scan`).
    - Deep keyset pagination page 1 vs page 10,000 (expects flat latency).
    - Concurrent voucher redemption on the same entitlement (expects 1 success, N-1 atomic conflicts, zero double-spend).
-3. **Load Testing Tooling:** Use `k6` with mixed read/write scenarios (e.g., 70% search/lookup, 20% eligibility checks, 10% distribution writes) at sustained and spike virtual-user levels.
+3. **Load Testing Tooling:** Use `k6` with [`scripts/bench/phase2-k6.js`](../scripts/bench/phase2-k6.js) (non-destructive Phase 2 pagination, Arabic search, and optional bounded duplicate scan) or mixed read/write scenarios (e.g., 70% search/lookup, 20% eligibility checks, 10% distribution writes) at sustained and spike virtual-user levels.
+   ```bash
+   k6 run -e BASE_URL=http://localhost:3000/api/v1 -e SANAD_EMAIL=admin@sanad.local -e SANAD_PASSWORD='<password>' -e VUS=10 -e DURATION=30s scripts/bench/phase2-k6.js
+   ```
 4. **Metrics Recorded:** `p50`, `p95`, `p99`, error rate, DB CPU, `shared_blks_hit` vs `shared_blks_read`, lock wait time, vacuum/bloat stats, and peak API RSS memory.
 5. **Pass Criteria:** Meet latency targets with `< 0.1%` 5xx error rate and zero deadlocks/unbounded memory growth; record actual benchmark JSON and commit summary to `docs/benchmarks/`.

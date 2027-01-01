@@ -58,6 +58,37 @@ try {
     throw new Error(`Unexpected sanad_runtime privileges on audit_logs: ${privs.join(',')}`);
   }
 
+  // Verify actual Arabic pg_trgm behavior (never trust locale string alone).
+  const localeRes = await client.query(`
+    SELECT
+      d.datcollate,
+      d.datctype,
+      d.datlocprovider::text AS datlocprovider,
+      d.datlocale,
+      EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') AS has_pg_trgm
+    FROM pg_database d
+    WHERE d.datname = current_database()
+  `);
+  const localeRow = localeRes.rows[0];
+  if (!localeRow?.has_pg_trgm) {
+    throw new Error('pg_trgm extension is missing after migrations.');
+  }
+  const probeRes = await client.query(
+    `SELECT
+       COALESCE(cardinality(show_trgm($1::text)), 0)::int AS trigram_count,
+       similarity($1::text, $2::text)::float8 AS similarity_score`,
+    ['عبدالرحمن محمود الزعبي', 'عبد الرحمن محمود الزعبي'],
+  );
+  const probe = probeRes.rows[0];
+  if (!probe || probe.trigram_count < 5 || probe.similarity_score < 0.5) {
+    throw new Error(
+      `Arabic pg_trgm behavioral check failed: ${JSON.stringify({ localeRow, probe })}`,
+    );
+  }
+  console.log(
+    `Verified Arabic pg_trgm behavior: datctype=${localeRow.datctype}, datlocprovider=${localeRow.datlocprovider}, datlocale=${localeRow.datlocale ?? 'none'}, trigrams=${probe.trigram_count}, similarity=${probe.similarity_score}.`,
+  );
+
   // Verify the append-only trigger blocks UPDATE, DELETE, and TRUNCATE even for the table owner.
   const inserted = await client.query(
     "INSERT INTO audit_logs (action, entity_type, entity_id) VALUES ('ci.trigger_probe', 'system', '1') RETURNING id;",
