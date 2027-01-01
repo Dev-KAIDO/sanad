@@ -22,10 +22,10 @@
 
 - [x] Individual beneficiary registration with immutable verbatim Arabic names + normalized search keys (`normalizeArabicName`, `normalizeArabicFuzzyKey`), identity/contact normalization, optimistic concurrency (`version`), and history-preserving soft archive
 - [x] Family records, household representatives (`head_beneficiary_id`), history-preserving `family_memberships` (`is_current`, `joined_at`, `left_at`, `leave_reason`), explicit relationship types, DB partial unique invariants (single active family per beneficiary, single active `HEAD` per family), atomic transfers
-- [x] PostgreSQL `pg_trgm` GIN indexes on beneficiaries + keyset cursor pagination + least-privilege sequence grants (`beneficiary_file_number_seq`, `family_code_seq`)
-- [x] Explainable human-in-the-loop duplicate candidate detection & review queue (`CONFIRMED_DUPLICATE`, `DISMISSED`, `DEFERRED` with mandatory note for confirm/dismiss and full audit trail; **never auto-merge / auto-delete / auto-reject**)
+- [x] PostgreSQL `pg_trgm` GIN indexes on both `beneficiaries` (`idx_beneficiaries_name_norm_trgm`, `idx_beneficiaries_name_fuzzy_trgm`) and `families` (`idx_families_name_norm_trgm`) + keyset cursor pagination + least-privilege sequence grants (`beneficiary_file_number_seq`, `family_code_seq`)
+- [x] Explainable human-in-the-loop duplicate candidate detection & review queue: bounded prioritized prefilter (exact ID > exact phone > combined DOB+name > trigram similarity > recency tie-break), atomic `ON CONFLICT` scan upserts, conditional concurrency-safe review updates (`CONFIRMED_DUPLICATE`, `DISMISSED`, `DEFERRED` with mandatory note for confirm/dismiss and full audit trail; **never auto-merge / auto-delete / auto-reject**)
 - [x] Arabic RTL web pages: Beneficiaries list/detail, Families list/detail & membership management, Duplicate review queue & side-by-side comparison dialog, updated Overview & navigation
-- [ ] *Deferred beyond Phase 2 PR scope:* Field registration mobile workflow & synthetic 1M-row beneficiary benchmark on staging dataset (`pg_trgm` GIN index on `families.family_name_normalized` also deferred)
+- [ ] *Deferred beyond Phase 2 PR scope:* Field registration mobile workflow & synthetic 1M-row beneficiary benchmark on staging dataset (including composite/frequency tuning for common placeholder DOBs such as `1990-01-01` in the duplicate prefilter). *Operational requirement:* PostgreSQL databases must use a UTF-8 libc `LC_CTYPE` (e.g., `en_US.utf8` on Linux/Docker, `English_United States.utf8` on Windows) because `pg_trgm` ignores Arabic characters when `LC_CTYPE = C` (even with ICU `ar` or builtin `C.UTF-8`).
 
 ## Phase 3: Aid Programs, Eligibility & Entitlements *(Planned)*
 

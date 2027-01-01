@@ -174,6 +174,7 @@ describe('Phase 2 Web UI', () => {
           reviewedByEmail: null,
           reviewedAt: null,
           detectedAt: '2026-12-26T01:00:00.000Z',
+          updatedAt: '2026-12-26T01:00:00.000Z',
           autoActionAllowed: false,
         },
       ],
@@ -200,6 +201,85 @@ describe('Phase 2 Web UI', () => {
       ).toBeTruthy();
     });
     expect(mockApiRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends expectedStatus and expectedUpdatedAt and displays 409 conflict message', async () => {
+    const { ApiError } = await import('../lib/api-client');
+    mockApiRequest
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: 'cand-conflict',
+            beneficiaryAId: 'b-1',
+            beneficiaryBId: 'b-2',
+            beneficiaryA: {
+              id: 'b-1',
+              fileNumber: 'BEN-2026-100001',
+              fullNameRaw: 'سليم حسن',
+              dateOfBirth: null,
+              nationalIdType: null,
+              nationalIdRaw: null,
+              phoneRaw: null,
+              governorate: null,
+              status: 'ACTIVE',
+            },
+            beneficiaryB: {
+              id: 'b-2',
+              fileNumber: 'BEN-2026-100002',
+              fullNameRaw: 'سليم الحسن',
+              dateOfBirth: null,
+              nationalIdType: null,
+              nationalIdRaw: null,
+              phoneRaw: null,
+              governorate: null,
+              status: 'ACTIVE',
+            },
+            confidenceScore: 70,
+            confidenceLevel: 'MEDIUM',
+            matchReasons: [],
+            status: 'PENDING',
+            reviewNote: null,
+            reviewedByEmail: null,
+            reviewedAt: null,
+            detectedAt: '2026-12-26T01:00:00.000Z',
+            updatedAt: '2026-12-26T01:05:00.000Z',
+            autoActionAllowed: false,
+          },
+        ],
+        meta: { limit: 15, hasMore: false, nextCursor: null },
+      })
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          'تمت مراجعة حالة الاشتباه أو تعديلها من قِبَل مراجع آخر؛ يُرجى تحديث القائمة وإعادة المحاولة.',
+        ),
+      )
+      .mockResolvedValue({
+        data: [],
+        meta: { limit: 15, hasMore: false, nextCursor: null },
+      });
+
+    wrap(<DuplicateReviewPage />, '/duplicates');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'مقارنة ومراجعة' }));
+    fireEvent.change(screen.getByLabelText(/ملاحظة المراجعة/), {
+      target: { value: 'شخصان مختلفان بعد التحقق' },
+    });
+    fireEvent.submit(document.getElementById('review-duplicate-form')!);
+
+    expect(
+      await screen.findByText(/تمت مراجعة حالة الاشتباه أو تعديلها من قِبَل مراجع آخر/),
+    ).toBeTruthy();
+
+    expect(mockApiRequest).toHaveBeenCalledWith('/duplicate-candidates/cand-conflict/review', {
+      method: 'POST',
+      body: {
+        decision: 'DISMISSED',
+        reviewNote: 'شخصان مختلفان بعد التحقق',
+        expectedStatus: 'PENDING',
+        expectedUpdatedAt: '2026-12-26T01:05:00.000Z',
+      },
+    });
   });
 
   it('hides review submit action when user lacks beneficiaries:merge_review', async () => {
@@ -240,6 +320,7 @@ describe('Phase 2 Web UI', () => {
           reviewedByEmail: null,
           reviewedAt: null,
           detectedAt: '2026-12-26T01:00:00.000Z',
+          updatedAt: '2026-12-26T01:00:00.000Z',
           autoActionAllowed: false,
         },
       ],

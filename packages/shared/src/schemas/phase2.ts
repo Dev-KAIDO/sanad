@@ -245,6 +245,8 @@ export const ReviewDuplicateCandidateSchema = z
   .strictObject({
     decision: z.enum(['CONFIRMED_DUPLICATE', 'DISMISSED', 'DEFERRED']),
     reviewNote: z.string().trim().max(500).optional(),
+    expectedStatus: z.enum(DUPLICATE_REVIEW_STATUSES).optional(),
+    expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
   })
   .superRefine((val, ctx) => {
     if (
@@ -255,6 +257,16 @@ export const ReviewDuplicateCandidateSchema = z
         code: 'custom',
         path: ['reviewNote'],
         message: 'يجب إدخال ملاحظة مراجعة (3 أحرف على الأقل) عند التأكيد أو رفض التطابق',
+      });
+    }
+    if (
+      (val.expectedStatus === 'CONFIRMED_DUPLICATE' || val.expectedStatus === 'DISMISSED') &&
+      !val.expectedUpdatedAt
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedUpdatedAt'],
+        message: 'يجب إرسال توقيت آخر تحديث عند تعديل قرار مراجعة نهائي مسبق',
       });
     }
   });
@@ -340,6 +352,7 @@ export interface DuplicateCandidateSummaryDto {
   reviewedByEmail: string | null;
   reviewedAt: string | null;
   detectedAt: string;
+  updatedAt: string;
   /** Hard invariant: duplicate candidates NEVER trigger automatic merging or deletion. */
   autoActionAllowed: false;
 }

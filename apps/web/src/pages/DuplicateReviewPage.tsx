@@ -98,6 +98,11 @@ export function DuplicateReviewPage() {
     },
     onError: (err) => {
       setReviewError(extractApiError(err, 'تعذّر حفظ قرار المراجعة.').message);
+      if (err instanceof ApiError && err.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ['duplicate-candidates'] });
+        void queryClient.invalidateQueries({ queryKey: ['beneficiary'] });
+        void queryClient.invalidateQueries({ queryKey: ['phase2-overview-counts'] });
+      }
     },
   });
 
@@ -116,6 +121,8 @@ export function DuplicateReviewPage() {
     const parsed = ReviewDuplicateCandidateSchema.safeParse({
       decision,
       reviewNote: reviewNote.trim() || undefined,
+      expectedStatus: selected.status,
+      expectedUpdatedAt: selected.updatedAt,
     });
     if (!parsed.success) {
       setReviewError(parsed.error.issues[0]?.message ?? 'بيانات القرار غير صالحة.');

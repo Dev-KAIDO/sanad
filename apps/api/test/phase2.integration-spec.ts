@@ -465,6 +465,354 @@ describeIfDb('SANAD Phase 2 Live PostgreSQL Integration Tests', () => {
     expect(reviewAudit).not.toBeNull();
   });
 
+  it('prevents concurrent reviewers from silently overwriting PENDING, DEFERRED, or finalized decisions', async () => {
+    const sharedPhone = `+963 93 ${uniqueSuffix}55`;
+    const first = await request(app.getHttpServer())
+      .post('/api/v1/beneficiaries')
+      .set('Authorization', `Bearer ${regStaffToken}`)
+      .send({
+        firstName: 'ندى',
+        fatherName: 'كمال',
+        familyName: 'العظم',
+        gender: 'FEMALE',
+        dateOfBirth: '1991-04-12',
+        phoneRaw: sharedPhone,
+      })
+      .expect(201);
+    const second = await request(app.getHttpServer())
+      .post('/api/v1/beneficiaries')
+      .set('Authorization', `Bearer ${regStaffToken}`)
+      .send({
+        firstName: 'ندى',
+        fatherName: 'كمال',
+        familyName: 'العظم',
+        gender: 'FEMALE',
+        dateOfBirth: '1991-04-12',
+        phoneRaw: sharedPhone,
+      })
+      .expect(201);
+    createdBeneficiaryIds.push(first.body.beneficiary.id, second.body.beneficiary.id);
+
+    const listRes = await request(app.getHttpServer())
+      .get('/api/v1/duplicate-candidates')
+      .query({ beneficiaryId: second.body.beneficiary.id })
+      .set('Authorization', `Bearer ${regStaffToken}`)
+      .expect(200);
+    const initial = listRes.body.data[0];
+    expect(initial).toBeDefined();
+    expect(initial.updatedAt).toBeDefined();
+
+    // 1. Two concurrent reviewers race on PENDING -> exactly one 200 and one 409, one audit row
+    const [rConfirm, rDismiss] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'CONFIRMED_DUPLICATE',
+          reviewNote: 'مراجع أول يؤكد التطابق',
+          expectedStatus: 'PENDING',
+          expectedUpdatedAt: initial.updatedAt,
+        }),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'DISMISSED',
+          reviewNote: 'مراجع ثانٍ يرفض التطابق',
+          expectedStatus: 'PENDING',
+          expectedUpdatedAt: initial.updatedAt,
+        }),
+    ]);
+
+    expect([rConfirm.status, rDismiss.status].sort()).toEqual([200, 409]);
+    const winner = rConfirm.status === 200 ? rConfirm.body : rDismiss.body;
+
+    const firstAuditCount = await prisma.auditLog.count({
+      where: { entityId: initial.id, action: 'duplicate_candidate.reviewed' },
+    });
+    expect(firstAuditCount).toBe(1);
+
+    // 2. Omitting expectedStatus on a finalized decision must return 409 Conflict
+    await request(app.getHttpServer())
+      .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        decision: winner.status === 'CONFIRMED_DUPLICATE' ? 'DISMISSED' : 'CONFIRMED_DUPLICATE',
+        reviewNote: 'محاولة تجاوز دون إرسال الحالة المتوقعة',
+      })
+      .expect(409);
+
+    // 3. Two concurrent explicit overrides of the finalized state -> exactly one 200 and one 409
+    const [o1, o2] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'DEFERRED',
+          reviewNote: 'تأجيل للمراجعة الإضافية 1',
+          expectedStatus: winner.status,
+          expectedUpdatedAt: winner.updatedAt,
+        }),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'DEFERRED',
+          reviewNote: 'تأجيل للمراجعة الإضافية 2',
+          expectedStatus: winner.status,
+          expectedUpdatedAt: winner.updatedAt,
+        }),
+    ]);
+    expect([o1.status, o2.status].sort()).toEqual([200, 409]);
+    const deferredState = o1.status === 200 ? o1.body : o2.body;
+
+    // 4. Two concurrent DEFERRED -> DEFERRED updates with same expectedUpdatedAt -> one 200, one 409
+    const [d1, d2] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'DEFERRED',
+          reviewNote: 'تحديث ملاحظة التأجيل الأول',
+          expectedStatus: 'DEFERRED',
+          expectedUpdatedAt: deferredState.updatedAt,
+        }),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/${initial.id}/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          decision: 'DEFERRED',
+          reviewNote: 'تحديث ملاحظة التأجيل الثاني',
+          expectedStatus: 'DEFERRED',
+          expectedUpdatedAt: deferredState.updatedAt,
+        }),
+    ]);
+    expect([d1.status, d2.status].sort()).toEqual([200, 409]);
+
+    const finalAuditCount = await prisma.auditLog.count({
+      where: { entityId: initial.id, action: 'duplicate_candidate.reviewed' },
+    });
+    expect(finalAuditCount).toBe(3);
+  });
+
+  it('handles concurrent duplicate scans without P2002 and preserves finalized decisions', async () => {
+    const sharedPhone = `+963 96 ${uniqueSuffix}44`;
+    const [benA, benB] = await Promise.all([
+      prisma.beneficiary.create({
+        data: {
+          fileNumber: `BEN-CS-${uniqueSuffix}-1`,
+          firstName: 'خالد',
+          fatherName: 'وليد',
+          familyName: 'الحلبي',
+          fullNameRaw: 'خالد وليد الحلبي',
+          fullNameNormalized: 'خالد وليد الحلبي',
+          fullNameFuzzyKey: 'خالد وليد الحلبي',
+          gender: 'MALE',
+          phoneRaw: sharedPhone,
+          phoneNormalized: sharedPhone.replace(/\D+/g, ''),
+          status: 'ACTIVE',
+          version: 1,
+        },
+        select: { id: true },
+      }),
+      prisma.beneficiary.create({
+        data: {
+          fileNumber: `BEN-CS-${uniqueSuffix}-2`,
+          firstName: 'خالد',
+          fatherName: 'وليد',
+          familyName: 'الحلبي',
+          fullNameRaw: 'خالد وليد الحلبي',
+          fullNameNormalized: 'خالد وليد الحلبي',
+          fullNameFuzzyKey: 'خالد وليد الحلبي',
+          gender: 'MALE',
+          phoneRaw: sharedPhone,
+          phoneNormalized: sharedPhone.replace(/\D+/g, ''),
+          status: 'ACTIVE',
+          version: 1,
+        },
+        select: { id: true },
+      }),
+    ]);
+    createdBeneficiaryIds.push(benA.id, benB.id);
+
+    // 5 concurrent scans from both sides of the pair (A and B) must succeed with zero P2002 errors
+    const scanResults = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benA.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benB.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benA.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benB.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benA.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`),
+    ]);
+    for (const res of scanResults) {
+      expect(res.status).toBe(200);
+    }
+
+    const [pairA, pairB] = benA.id < benB.id ? [benA.id, benB.id] : [benB.id, benA.id];
+    const rows = await prisma.duplicateCandidate.findMany({
+      where: { beneficiaryAId: pairA, beneficiaryBId: pairB },
+    });
+    expect(rows).toHaveLength(1);
+    const candidate = rows[0]!;
+
+    // Finalize decision as DISMISSED, then re-scan concurrently from both sides
+    const dismissed = await request(app.getHttpServer())
+      .post(`/api/v1/duplicate-candidates/${candidate.id}/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        decision: 'DISMISSED',
+        reviewNote: 'تم التحقق أنهما شخصان مختلفان تمامًا',
+        expectedStatus: 'PENDING',
+        expectedUpdatedAt: candidate.updatedAt.toISOString(),
+      })
+      .expect(200);
+
+    await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benA.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`)
+        .expect(200),
+      request(app.getHttpServer())
+        .post(`/api/v1/duplicate-candidates/scan/${benB.id}`)
+        .set('Authorization', `Bearer ${regStaffToken}`)
+        .expect(200),
+    ]);
+
+    const afterRescan = await prisma.duplicateCandidate.findUnique({
+      where: { id: candidate.id },
+    });
+    expect(afterRescan?.status).toBe('DISMISSED');
+    expect(afterRescan?.updatedAt.toISOString()).toBe(dismissed.body.updatedAt);
+  });
+
+  it('prioritizes older exact ID, exact phone, and strong name matches ahead of 60 newer weak DOB-only matches', async () => {
+    const sharedDob = new Date('1985-05-05T00:00:00.000Z');
+    const sharedIdNorm = `PFID${uniqueSuffix}`;
+    const sharedPhoneNorm = `96395${uniqueSuffix}77`;
+    const oldTimestamp = new Date('2020-01-01T00:00:00.000Z');
+    const newerTimestamp = new Date('2026-12-01T00:00:00.000Z');
+
+    const [strongIdMatch, strongPhoneMatch, strongNameMatch] = await Promise.all([
+      prisma.beneficiary.create({
+        data: {
+          fileNumber: `BEN-PF-${uniqueSuffix}-ID`,
+          firstName: 'زاهر',
+          fatherName: 'برهان',
+          familyName: 'النعمان',
+          fullNameRaw: 'زاهر برهان النعمان',
+          fullNameNormalized: 'زاهر برهان النعمان',
+          fullNameFuzzyKey: 'زاهر برهان النعمان',
+          gender: 'MALE',
+          // Different nationalIdType to satisfy active unique index while testing cross-doc ID match
+          nationalIdType: 'PASSPORT',
+          nationalIdRaw: sharedIdNorm,
+          nationalIdNormalized: sharedIdNorm,
+          status: 'ACTIVE',
+          version: 1,
+          createdAt: oldTimestamp,
+        },
+        select: { id: true },
+      }),
+      prisma.beneficiary.create({
+        data: {
+          fileNumber: `BEN-PF-${uniqueSuffix}-PH`,
+          firstName: 'نبيل',
+          fatherName: 'سفيان',
+          familyName: 'الدباغ',
+          fullNameRaw: 'نبيل سفيان الدباغ',
+          fullNameNormalized: 'نبيل سفيان الدباغ',
+          fullNameFuzzyKey: 'نبيل سفيان الدباغ',
+          gender: 'MALE',
+          phoneRaw: `+${sharedPhoneNorm}`,
+          phoneNormalized: sharedPhoneNorm,
+          status: 'ACTIVE',
+          version: 1,
+          createdAt: oldTimestamp,
+        },
+        select: { id: true },
+      }),
+      prisma.beneficiary.create({
+        data: {
+          fileNumber: `BEN-PF-${uniqueSuffix}-NM`,
+          firstName: 'عبد الرحمن',
+          fatherName: 'محمود',
+          familyName: 'الزعبي',
+          fullNameRaw: 'عبد الرحمن محمود الزعبي',
+          fullNameNormalized: 'عبد الرحمن محمود الزعبي',
+          fullNameFuzzyKey: 'عبد الرحمن محمود الزعبي',
+          gender: 'MALE',
+          status: 'ACTIVE',
+          version: 1,
+          createdAt: oldTimestamp,
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    // 60 newer weak records sharing only the same dateOfBirth with unrelated names
+    const weakRows = Array.from({ length: 60 }, (_, idx) => {
+      const code = idx.toString().padStart(2, '0');
+      const name = `شخص${code} عشوائي${code} مختلف${code}`;
+      return {
+        fileNumber: `BEN-PF-${uniqueSuffix}-W${code}`,
+        firstName: `شخص${code}`,
+        fatherName: `عشوائي${code}`,
+        familyName: `مختلف${code}`,
+        fullNameRaw: name,
+        fullNameNormalized: name,
+        fullNameFuzzyKey: name,
+        gender: 'MALE' as const,
+        dateOfBirth: sharedDob,
+        status: 'ACTIVE' as const,
+        version: 1,
+        createdAt: new Date(newerTimestamp.getTime() + idx * 1000),
+      };
+    });
+    await prisma.beneficiary.createMany({ data: weakRows });
+
+    // Create subject with exact ID, exact phone, near-identical Arabic name, and shared DOB
+    const subjectRes = await request(app.getHttpServer())
+      .post('/api/v1/beneficiaries')
+      .set('Authorization', `Bearer ${regStaffToken}`)
+      .send({
+        firstName: 'عبدالرحمن',
+        fatherName: 'محمود',
+        familyName: 'الزعبي',
+        gender: 'MALE',
+        dateOfBirth: '1985-05-05',
+        nationalIdType: 'NATIONAL_ID',
+        nationalIdRaw: sharedIdNorm,
+        phoneRaw: `+${sharedPhoneNorm}`,
+      })
+      .expect(201);
+    const subjectId = subjectRes.body.beneficiary.id as string;
+
+    const listRes = await request(app.getHttpServer())
+      .get('/api/v1/duplicate-candidates')
+      .query({ beneficiaryId: subjectId, limit: 50 })
+      .set('Authorization', `Bearer ${regStaffToken}`)
+      .expect(200);
+
+    const matchedOtherIds = new Set(
+      (listRes.body.data as { beneficiaryAId: string; beneficiaryBId: string }[]).map((row) =>
+        row.beneficiaryAId === subjectId ? row.beneficiaryBId : row.beneficiaryAId,
+      ),
+    );
+
+    expect(matchedOtherIds.has(strongIdMatch.id)).toBe(true);
+    expect(matchedOtherIds.has(strongPhoneMatch.id)).toBe(true);
+    expect(matchedOtherIds.has(strongNameMatch.id)).toBe(true);
+  });
+
   it('enforces RBAC read-only auditor and strict merchant isolation across all Phase 2 endpoints', async () => {
     // Auditor can read, cannot write or review
     await request(app.getHttpServer())

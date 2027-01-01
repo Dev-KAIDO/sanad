@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   evaluateDuplicatePair,
   type CursorPaginatedResponse,
@@ -36,12 +36,17 @@ const CANDIDATE_SELECT = {
   reviewNote: true,
   reviewedAt: true,
   detectedAt: true,
+  updatedAt: true,
   reviewedBy: { select: { email: true } },
   beneficiaryA: { select: BENEFICIARY_PAIR_SELECT },
   beneficiaryB: { select: BENEFICIARY_PAIR_SELECT },
 } satisfies Prisma.DuplicateCandidateSelect;
 
 const MAX_PREFILTER_CANDIDATES = 50;
+const MAX_BRANCH_ID_MATCHES = 50;
+const MAX_BRANCH_PHONE_MATCHES = 50;
+const MAX_BRANCH_NAME_MATCHES = 100;
+const MAX_BRANCH_DOB_MATCHES = 50;
 
 export function orderPairIds(firstId: string, secondId: string): [string, string] {
   return firstId < secondId ? [firstId, secondId] : [secondId, firstId];
@@ -85,21 +90,129 @@ export class DuplicateReviewService {
     const phones = [subject.phoneNormalized, subject.alternatePhoneNormalized].filter(
       (p): p is string => Boolean(p),
     );
+    const hasNameNorm = subject.fullNameNormalized.length > 0;
+    const hasNameFuzzy = subject.fullNameFuzzyKey.length > 0;
+
+    /**
+     * Bounded, index-aware tiered candidate prefilter (UNION of per-index branches, max 350 unique
+     * rows entering final ranking, max 50 returned):
+     *   1. Exact national_id_normalized (idx_beneficiaries_national_id_norm) — always prioritized.
+     *   2. Exact phone_normalized / alternate_phone_normalized (partial B-tree indexes).
+     *   3. Normalized & fuzzy Arabic name trigram matches (GIN pg_trgm indexes, ordered by similarity).
+     *   4. Exact date_of_birth (idx_beneficiaries_dob, ordered by name similarity).
+     * Final ranking orders by signal strength (ID > phone > combined DOB+name > name similarity),
+     * using created_at DESC, id DESC strictly as a deterministic tie-breaker.
+     *
+     * Tradeoff: If a placeholder DOB (e.g. 1990-01-01) is shared by hundreds of thousands of rows,
+     * ranking the DOB branch by similarity() will scan those rows until a composite/frequency guard
+     * is added during million-row staging benchmarks. Similarly, each branch is capped (50–100 rows)
+     * so extreme fan-out values (e.g. a shared office phone on >50 records) cannot stall scanning.
+     */
     const matchedIds = await this.prisma.$transaction(async (tx) => {
       // Lower threshold locally for candidate prefiltering using GIN pg_trgm indexes.
       await tx.$executeRaw`SET LOCAL pg_trgm.similarity_threshold = 0.35`;
       const rows = await tx.$queryRaw<{ id: string }[]>`
-        SELECT "id"
-        FROM "beneficiaries"
-        WHERE "id" <> ${subject.id}::uuid
-          AND (
-            (${subject.nationalIdNormalized}::text IS NOT NULL AND "national_id_normalized" = ${subject.nationalIdNormalized})
-            OR (array_length(${phones}::text[], 1) > 0 AND ("phone_normalized" = ANY(${phones}::text[]) OR "alternate_phone_normalized" = ANY(${phones}::text[])))
-            OR (${subject.dateOfBirth}::date IS NOT NULL AND "date_of_birth" = ${subject.dateOfBirth}::date)
-            OR "full_name_normalized" % ${subject.fullNameNormalized}
-            OR "full_name_fuzzy_key" % ${subject.fullNameFuzzyKey}
+        WITH candidate_pool AS (
+          (
+            SELECT "id"
+            FROM "beneficiaries"
+            WHERE "id" <> ${subject.id}::uuid
+              AND ${subject.nationalIdNormalized}::text IS NOT NULL
+              AND "national_id_normalized" = ${subject.nationalIdNormalized}
+            ORDER BY "created_at" DESC, "id" DESC
+            LIMIT ${MAX_BRANCH_ID_MATCHES}::int
           )
-        ORDER BY "created_at" DESC
+          UNION
+          (
+            SELECT "id"
+            FROM "beneficiaries"
+            WHERE "id" <> ${subject.id}::uuid
+              AND cardinality(${phones}::text[]) > 0
+              AND (
+                "phone_normalized" = ANY(${phones}::text[])
+                OR "alternate_phone_normalized" = ANY(${phones}::text[])
+              )
+            ORDER BY "created_at" DESC, "id" DESC
+            LIMIT ${MAX_BRANCH_PHONE_MATCHES}::int
+          )
+          UNION
+          (
+            SELECT "id"
+            FROM "beneficiaries"
+            WHERE "id" <> ${subject.id}::uuid
+              AND ${hasNameNorm}::boolean
+              AND "full_name_normalized" % ${subject.fullNameNormalized}
+            ORDER BY similarity("full_name_normalized", ${subject.fullNameNormalized}) DESC,
+                     "created_at" DESC,
+                     "id" DESC
+            LIMIT ${MAX_BRANCH_NAME_MATCHES}::int
+          )
+          UNION
+          (
+            SELECT "id"
+            FROM "beneficiaries"
+            WHERE "id" <> ${subject.id}::uuid
+              AND ${hasNameFuzzy}::boolean
+              AND "full_name_fuzzy_key" % ${subject.fullNameFuzzyKey}
+            ORDER BY similarity("full_name_fuzzy_key", ${subject.fullNameFuzzyKey}) DESC,
+                     "created_at" DESC,
+                     "id" DESC
+            LIMIT ${MAX_BRANCH_NAME_MATCHES}::int
+          )
+          UNION
+          (
+            SELECT "id"
+            FROM "beneficiaries"
+            WHERE "id" <> ${subject.id}::uuid
+              AND ${subject.dateOfBirth}::date IS NOT NULL
+              AND "date_of_birth" = ${subject.dateOfBirth}::date
+            ORDER BY GREATEST(
+                       similarity("full_name_normalized", ${subject.fullNameNormalized}),
+                       similarity("full_name_fuzzy_key", ${subject.fullNameFuzzyKey})
+                     ) DESC,
+                     "created_at" DESC,
+                     "id" DESC
+            LIMIT ${MAX_BRANCH_DOB_MATCHES}::int
+          )
+        ),
+        ranked AS (
+          SELECT
+            b."id",
+            CASE
+              WHEN ${subject.nationalIdNormalized}::text IS NOT NULL
+                AND b."national_id_normalized" = ${subject.nationalIdNormalized}
+              THEN 1 ELSE 0
+            END AS id_match,
+            CASE
+              WHEN cardinality(${phones}::text[]) > 0
+                AND (
+                  b."phone_normalized" = ANY(${phones}::text[])
+                  OR b."alternate_phone_normalized" = ANY(${phones}::text[])
+                )
+              THEN 1 ELSE 0
+            END AS phone_match,
+            CASE
+              WHEN ${subject.dateOfBirth}::date IS NOT NULL
+                AND b."date_of_birth" = ${subject.dateOfBirth}::date
+              THEN 1 ELSE 0
+            END AS dob_match,
+            GREATEST(
+              CASE WHEN ${hasNameNorm}::boolean THEN similarity(b."full_name_normalized", ${subject.fullNameNormalized}) ELSE 0 END,
+              CASE WHEN ${hasNameFuzzy}::boolean THEN similarity(b."full_name_fuzzy_key", ${subject.fullNameFuzzyKey}) ELSE 0 END
+            ) AS name_sim,
+            b."created_at"
+          FROM candidate_pool cp
+          INNER JOIN "beneficiaries" b ON b."id" = cp."id"
+        )
+        SELECT "id"
+        FROM ranked
+        ORDER BY
+          id_match DESC,
+          phone_match DESC,
+          (id_match * 100 + phone_match * 60 + dob_match * 20 + name_sim * 50) DESC,
+          name_sim DESC,
+          "created_at" DESC,
+          "id" DESC
         LIMIT ${MAX_PREFILTER_CANDIDATES}::int
       `;
       return rows.map((r) => r.id);
@@ -157,33 +270,46 @@ export class DuplicateReviewService {
       if (!evaluation.shouldFlag) continue;
 
       const [aId, bId] = orderPairIds(subject.id, candidate.id);
-      const existing = await this.prisma.duplicateCandidate.findUnique({
-        where: { beneficiaryAId_beneficiaryBId: { beneficiaryAId: aId, beneficiaryBId: bId } },
-        select: { id: true, status: true },
-      });
-
-      if (!existing) {
-        await this.prisma.duplicateCandidate.create({
-          data: {
-            beneficiaryAId: aId,
-            beneficiaryBId: bId,
-            confidenceScore: evaluation.score,
-            confidenceLevel: evaluation.level,
-            matchReasons: evaluation.reasons as unknown as Prisma.InputJsonValue,
-            status: 'PENDING',
-          },
-        });
-        flaggedCount++;
-      } else if (existing.status === 'PENDING' || existing.status === 'DEFERRED') {
-        // Refresh signals without ever overwriting finalized human decisions.
-        await this.prisma.duplicateCandidate.update({
-          where: { id: existing.id },
-          data: {
-            confidenceScore: evaluation.score,
-            confidenceLevel: evaluation.level,
-            matchReasons: evaluation.reasons as unknown as Prisma.InputJsonValue,
-          },
-        });
+      // Atomic upsert respecting uq_duplicate_candidates_pair:
+      // - Avoids P2002 race errors under concurrent scans.
+      // - Never touches finalized human decisions (CONFIRMED_DUPLICATE / DISMISSED).
+      // - Avoids bumping updated_at when score, level, and match_reasons are unchanged.
+      const changed = await this.prisma.$queryRaw<{ id: string }[]>`
+        INSERT INTO "duplicate_candidates" (
+          "beneficiary_a_id",
+          "beneficiary_b_id",
+          "confidence_score",
+          "confidence_level",
+          "match_reasons",
+          "status",
+          "detected_at",
+          "updated_at"
+        )
+        VALUES (
+          ${aId}::uuid,
+          ${bId}::uuid,
+          ${evaluation.score}::int,
+          ${evaluation.level}::"duplicate_confidence_level",
+          ${JSON.stringify(evaluation.reasons)}::jsonb,
+          'PENDING'::"duplicate_review_status",
+          CURRENT_TIMESTAMP,
+          CURRENT_TIMESTAMP
+        )
+        ON CONFLICT ("beneficiary_a_id", "beneficiary_b_id") DO UPDATE
+        SET
+          "confidence_score" = EXCLUDED."confidence_score",
+          "confidence_level" = EXCLUDED."confidence_level",
+          "match_reasons" = EXCLUDED."match_reasons",
+          "updated_at" = CURRENT_TIMESTAMP
+        WHERE "duplicate_candidates"."status" IN ('PENDING', 'DEFERRED')
+          AND (
+            "duplicate_candidates"."confidence_score" IS DISTINCT FROM EXCLUDED."confidence_score"
+            OR "duplicate_candidates"."confidence_level" IS DISTINCT FROM EXCLUDED."confidence_level"
+            OR "duplicate_candidates"."match_reasons" IS DISTINCT FROM EXCLUDED."match_reasons"
+          )
+        RETURNING "id"
+      `;
+      if (changed.length > 0) {
         flaggedCount++;
       }
     }
@@ -275,6 +401,8 @@ export class DuplicateReviewService {
 
   /**
    * Explicit human decision ONLY. Never merges, deletes, or archives either beneficiary.
+   * Uses a conditional atomic update inside a transaction so concurrent reviewers cannot
+   * silently overwrite each other's decisions.
    */
   async review(
     id: string,
@@ -282,26 +410,81 @@ export class DuplicateReviewService {
     actor: AuthenticatedUser,
     ctx: RequestContext,
   ): Promise<DuplicateCandidateSummaryDto> {
-    const existing = await this.prisma.duplicateCandidate.findUnique({
-      where: { id },
-      select: { id: true, status: true, beneficiaryAId: true, beneficiaryBId: true },
-    });
-    if (!existing) {
-      throw new NotFoundException('سجل الاشتباه بالتكرار غير موجود.');
-    }
+    const conflictMessage =
+      'تمت مراجعة حالة الاشتباه أو تعديلها من قِبَل مراجع آخر؛ يُرجى تحديث القائمة وإعادة المحاولة.';
 
-    const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.duplicateCandidate.update({
+      const existing = await tx.duplicateCandidate.findUnique({
         where: { id },
+        select: {
+          id: true,
+          status: true,
+          updatedAt: true,
+          beneficiaryAId: true,
+          beneficiaryBId: true,
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException('سجل الاشتباه بالتكرار غير موجود.');
+      }
+
+      const isFinalized =
+        existing.status === 'CONFIRMED_DUPLICATE' || existing.status === 'DISMISSED';
+      if (!input.expectedStatus && isFinalized) {
+        throw new ConflictException(
+          'تم حسم حالة الاشتباه هذه مسبقًا. يُرجى تحديث الصفحة وإرسال الحالة والتوقيت الحاليين لتعديل القرار صراحةً.',
+        );
+      }
+      if (input.expectedStatus && existing.status !== input.expectedStatus) {
+        throw new ConflictException(conflictMessage);
+      }
+
+      const expectedStatus = input.expectedStatus ?? existing.status;
+      const expectedMs = input.expectedUpdatedAt
+        ? new Date(input.expectedUpdatedAt).getTime()
+        : existing.updatedAt.getTime();
+
+      if (
+        input.expectedUpdatedAt &&
+        (existing.updatedAt.getTime() < expectedMs ||
+          existing.updatedAt.getTime() >= expectedMs + 1)
+      ) {
+        throw new ConflictException(conflictMessage);
+      }
+
+      // Strictly advance updatedAt by at least 1 ms so concurrent updates within the same tick
+      // cannot pass the same expectedUpdatedAt precondition.
+      const nextNow = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
+
+      const res = await tx.duplicateCandidate.updateMany({
+        where: {
+          id,
+          status: expectedStatus,
+          updatedAt: {
+            gte: new Date(expectedMs),
+            lt: new Date(expectedMs + 1),
+          },
+        },
         data: {
           status: input.decision,
           reviewNote: input.reviewNote ?? null,
           reviewedById: actor.id,
-          reviewedAt: now,
+          reviewedAt: nextNow,
+          updatedAt: nextNow,
         },
+      });
+
+      if (res.count === 0) {
+        throw new ConflictException(conflictMessage);
+      }
+
+      const row = await tx.duplicateCandidate.findUnique({
+        where: { id },
         select: CANDIDATE_SELECT,
       });
+      if (!row) {
+        throw new NotFoundException('سجل الاشتباه بالتكرار غير موجود.');
+      }
 
       await this.auditService.log(
         {
@@ -342,6 +525,7 @@ function mapCandidate(row: {
   reviewNote: string | null;
   reviewedAt: Date | null;
   detectedAt: Date;
+  updatedAt: Date;
   reviewedBy: { email: string } | null;
   beneficiaryA: {
     id: string;
@@ -392,6 +576,7 @@ function mapCandidate(row: {
     reviewedByEmail: row.reviewedBy?.email ?? null,
     reviewedAt: row.reviewedAt ? row.reviewedAt.toISOString() : null,
     detectedAt: row.detectedAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
     autoActionAllowed: false,
   };
 }

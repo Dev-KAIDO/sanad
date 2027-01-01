@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { RequestContext } from '../../../common/types/auth.types.js';
 import type { AuditService } from '../../audit/audit.service.js';
@@ -50,7 +51,7 @@ describe('DuplicateReviewService (Unit)', () => {
     expect(orderPairIds(second, first)).toEqual([second, first]);
   });
 
-  it('preserves finalized DISMISSED and CONFIRMED_DUPLICATE decisions during rescan', async () => {
+  it('uses atomic ON CONFLICT upsert that returns 0 when finalized decision blocks overwrite', async () => {
     const subject = makeBeneficiaryRow({
       id: '01950000-0000-7000-8000-000000000001',
     });
@@ -58,19 +59,14 @@ describe('DuplicateReviewService (Unit)', () => {
       id: '01950000-0000-7000-8000-000000000002',
     });
 
-    const updateSpy = vi.fn();
-    const createSpy = vi.fn();
+    const upsertRawSpy = vi.fn().mockResolvedValue([]);
 
     const prismaMock = {
       beneficiary: {
         findUnique: vi.fn().mockResolvedValue(subject),
         findMany: vi.fn().mockResolvedValue([match]),
       },
-      duplicateCandidate: {
-        findUnique: vi.fn().mockResolvedValue({ id: 'cand-1', status: 'DISMISSED' }),
-        update: updateSpy,
-        create: createSpy,
-      },
+      $queryRaw: upsertRawSpy,
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
           $executeRaw: vi.fn().mockResolvedValue(0),
@@ -85,14 +81,18 @@ describe('DuplicateReviewService (Unit)', () => {
     const flagged = await service.scanForBeneficiary(subject.id, TEST_ACTOR, TEST_CTX);
 
     expect(flagged).toBe(0);
-    expect(updateSpy).not.toHaveBeenCalled();
-    expect(createSpy).not.toHaveBeenCalled();
+    expect(upsertRawSpy).toHaveBeenCalledTimes(1);
+    const sqlText = (upsertRawSpy.mock.calls[0]?.[0] as TemplateStringsArray).join('?');
+    expect(sqlText).toContain('ON CONFLICT');
+    expect(sqlText).toContain("IN ('PENDING', 'DEFERRED')");
   });
 
   it('never modifies or deletes beneficiaries when confirming a duplicate review', async () => {
+    const initialUpdatedAt = new Date('2026-12-26T01:00:00.000Z');
     const beneficiaryUpdateSpy = vi.fn();
     const beneficiaryDeleteSpy = vi.fn();
     const auditLogSpy = vi.fn().mockResolvedValue(undefined);
+    const updateManySpy = vi.fn().mockResolvedValue({ count: 1 });
 
     const candidateRow = {
       id: '01950000-0000-7000-8000-0000000000aa',
@@ -101,26 +101,30 @@ describe('DuplicateReviewService (Unit)', () => {
       confidenceScore: 95,
       confidenceLevel: 'HIGH' as const,
       matchReasons: [
-        { code: 'EXACT_NATIONAL_ID', labelAr: 'تطابق الهوية', weight: 60, detail: 'id' },
+        { code: 'exact_national_id', labelAr: 'تطابق الهوية', weight: 65, detail: 'id' },
       ],
       status: 'CONFIRMED_DUPLICATE' as const,
       reviewNote: 'تم التأكد هاتفيًا من كونهما نفس الشخص.',
-      reviewedAt: new Date(),
-      detectedAt: new Date(),
+      reviewedAt: new Date('2026-12-26T01:00:05.000Z'),
+      detectedAt: initialUpdatedAt,
+      updatedAt: new Date('2026-12-26T01:00:05.000Z'),
       reviewedBy: { email: TEST_ACTOR.email },
       beneficiaryA: makeBeneficiaryRow({ id: '01950000-0000-7000-8000-000000000001' }),
       beneficiaryB: makeBeneficiaryRow({ id: '01950000-0000-7000-8000-000000000002' }),
     };
 
+    const txFindUnique = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: candidateRow.id,
+        status: 'PENDING',
+        updatedAt: initialUpdatedAt,
+        beneficiaryAId: candidateRow.beneficiaryAId,
+        beneficiaryBId: candidateRow.beneficiaryBId,
+      })
+      .mockResolvedValueOnce(candidateRow);
+
     const prismaMock = {
-      duplicateCandidate: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: candidateRow.id,
-          status: 'PENDING',
-          beneficiaryAId: candidateRow.beneficiaryAId,
-          beneficiaryBId: candidateRow.beneficiaryBId,
-        }),
-      },
       beneficiary: {
         update: beneficiaryUpdateSpy,
         delete: beneficiaryDeleteSpy,
@@ -128,7 +132,8 @@ describe('DuplicateReviewService (Unit)', () => {
       $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
           duplicateCandidate: {
-            update: vi.fn().mockResolvedValue(candidateRow),
+            findUnique: txFindUnique,
+            updateMany: updateManySpy,
           },
         }),
       ),
@@ -139,13 +144,27 @@ describe('DuplicateReviewService (Unit)', () => {
     const service = new DuplicateReviewService(prismaMock, auditMock);
     const result = await service.review(
       candidateRow.id,
-      { decision: 'CONFIRMED_DUPLICATE', reviewNote: 'تم التأكد هاتفيًا من كونهما نفس الشخص.' },
+      {
+        decision: 'CONFIRMED_DUPLICATE',
+        reviewNote: 'تم التأكد هاتفيًا من كونهما نفس الشخص.',
+        expectedStatus: 'PENDING',
+        expectedUpdatedAt: initialUpdatedAt.toISOString(),
+      },
       TEST_ACTOR,
       TEST_CTX,
     );
 
     expect(result.autoActionAllowed).toBe(false);
     expect(result.status).toBe('CONFIRMED_DUPLICATE');
+    expect(result.updatedAt).toBe(candidateRow.updatedAt.toISOString());
+    expect(updateManySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: candidateRow.id,
+          status: 'PENDING',
+        }),
+      }),
+    );
     expect(beneficiaryUpdateSpy).not.toHaveBeenCalled();
     expect(beneficiaryDeleteSpy).not.toHaveBeenCalled();
     expect(auditLogSpy).toHaveBeenCalledWith(
@@ -159,5 +178,78 @@ describe('DuplicateReviewService (Unit)', () => {
       }),
       expect.anything(),
     );
+  });
+
+  it('throws ConflictException without writing an audit entry when conditional update loses race', async () => {
+    const initialUpdatedAt = new Date('2026-12-26T02:00:00.000Z');
+    const auditLogSpy = vi.fn().mockResolvedValue(undefined);
+
+    const prismaMock = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          duplicateCandidate: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: 'cand-race',
+              status: 'PENDING',
+              updatedAt: initialUpdatedAt,
+              beneficiaryAId: 'a',
+              beneficiaryBId: 'b',
+            }),
+            updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const service = new DuplicateReviewService(prismaMock, {
+      log: auditLogSpy,
+    } as unknown as AuditService);
+
+    await expect(
+      service.review(
+        'cand-race',
+        { decision: 'DISMISSED', reviewNote: 'قرار متأخر بعد مراجع آخر' },
+        TEST_ACTOR,
+        TEST_CTX,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(auditLogSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects overwriting a finalized decision when expectedStatus is omitted', async () => {
+    const auditLogSpy = vi.fn().mockResolvedValue(undefined);
+    const updateManySpy = vi.fn();
+
+    const prismaMock = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          duplicateCandidate: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: 'cand-final',
+              status: 'DISMISSED',
+              updatedAt: new Date('2026-12-26T02:00:00.000Z'),
+              beneficiaryAId: 'a',
+              beneficiaryBId: 'b',
+            }),
+            updateMany: updateManySpy,
+          },
+        }),
+      ),
+    } as unknown as PrismaService;
+
+    const service = new DuplicateReviewService(prismaMock, {
+      log: auditLogSpy,
+    } as unknown as AuditService);
+
+    await expect(
+      service.review(
+        'cand-final',
+        { decision: 'CONFIRMED_DUPLICATE', reviewNote: 'محاولة تجاوز دون حالة متوقعة' },
+        TEST_ACTOR,
+        TEST_CTX,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(updateManySpy).not.toHaveBeenCalled();
+    expect(auditLogSpy).not.toHaveBeenCalled();
   });
 });
